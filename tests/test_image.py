@@ -324,7 +324,8 @@ def test_find_ibd(tmp_path):
     syn = write_imzml(tmp_path / "x.imzML")
     assert find_ibd(syn.path).name == "x.ibd"
     syn.path.with_suffix(".ibd").rename(tmp_path / "x.IBD")
-    assert find_ibd(syn.path).name == "x.IBD"
+    found = find_ibd(syn.path)  # x.ibd and x.IBD are one file on macOS and Windows
+    assert found.exists() and found.samefile(tmp_path / "x.IBD")
     (tmp_path / "x.IBD").unlink()
     with pytest.raises(FileNotFoundError):
         Image(syn.path)
