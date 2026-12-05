@@ -13,8 +13,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from imzdesk import LabelClass
 from imzdesk.sidecar import SIDECAR_DIR, load_yaml, save_yaml
 
-from .features import ThumbnailSpec
-
 log = logging.getLogger(__name__)
 
 OPTICAL_SUFFIXES = (
@@ -39,7 +37,6 @@ class WorkspaceSettings(BaseModel):
 
     classes: list[LabelClass] = Field(default_factory=lambda: list(DEFAULT_CLASSES))
     metadata_fields: list[str] = Field(default_factory=list)
-    thumbnail: ThumbnailSpec = Field(default_factory=ThumbnailSpec)
 
     @field_validator("classes")
     @classmethod

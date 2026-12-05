@@ -6,7 +6,6 @@ import logging
 import os
 from pathlib import Path
 
-import ctk
 import numpy as np
 import qt
 import vtk
@@ -24,8 +23,6 @@ import slicer
 log = logging.getLogger(__name__)
 
 SEGMENT_PREFIX = "imzDesk_"
-COLORMAPS = ["Inferno", "Viridis", "Magma", "Plasma", "Cividis", "Grey", "Iron", "Rainbow"]
-EFFECTS = ["Paint", "Erase", "Magic wand", "Islands", "Smoothing", "Scissors"]
 WAND_BIN_WIDTH = 1.0
 MODULE_DIR = Path(__file__).resolve().parent
 
@@ -108,19 +105,85 @@ class ImzDesk(ScriptedLoadableModule):
 # Widget
 #
 
+IMAGE_PAGES = ["display", "labels", "optical", "metadata"]
+PAINT_TOOLS = ("brush", "eraser", "wand")
+DOCS_URL = "https://aryan-f.github.io/imzDeskNew/workbench/"
+SHORTCUTS = [
+    (
+        _("Tools"),
+        [
+            ("V", _("Navigate: drag to pan, scroll to zoom, click for a spectrum")),
+            ("C", _("Crop")),
+            ("B", _("Brush")),
+            ("E", _("Eraser")),
+            ("W", _("Magic wand")),
+            ("L", _("Landmarks")),
+            ("Esc", _("Back to Navigate / cancel the crop")),
+            ("Enter", _("Apply the crop")),
+        ],
+    ),
+    (
+        _("Images"),
+        [
+            ("← / →", _("Previous / next image")),
+            ("F", _("Fit the image to the view")),
+            ("S", _("Spectrum plot")),
+            ("Shift+click", _("Compare up to eight spectra")),
+            ("Ctrl+O", _("Open a workspace")),
+        ],
+    ),
+    (
+        _("Labels"),
+        [
+            ("1 – 9", _("Pick a class")),
+            ("[ / ]", _("Smaller / larger brush")),
+            ("O", _("Paint over other classes")),
+            ("Ctrl+Z / Ctrl+Shift+Z", _("Undo / redo")),
+        ],
+    ),
+    (
+        _("Workbench"),
+        [
+            ("Ctrl+1 / Ctrl+2", _("Images / Modeling")),
+            ("Ctrl+S", _("Save now (everything is saved automatically)")),
+        ],
+    ),
+]
+
 
 class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
-    """The module panel."""
+    """The workbench: owns the panels and connects them to the logic.
+
+    While the module is open, :class:`ImzDeskWidgets.shell.Shell` replaces
+    Slicer's interface with imzDesk's tool bar, image browser (left) and
+    inspector (right, the module panel).
+    """
 
     def __init__(self, parent=None) -> None:
         ScriptedLoadableModuleWidget.__init__(self, parent)
         VTKObservationMixin.__init__(self)
         self.logic: ImzDeskLogic | None = None
         self.entries = []
-        self.items: dict[str, qt.QTreeWidgetItem] = {}
-        self.editor = None
         self.monitor = None
-        self.thumbs = None
+        self.shell = None
+        self.browser = None
+        self.inspector = None
+        self.display_page = self.labels_page = self.optical_page = None
+        self.metadata_page = self.setup_page = self.dashboard = None
+        self.interaction = None
+        self.mode = "images"
+        self.tool = "navigate"
+        self.layout_mode = "split"
+        self.spectrum_visible = False
+        self.linked = True
+        self.opacity = 0.5
+        self.colormap = "Inferno"
+        self.clip = (1.0, 99.0)
+        self._generation = 0
+        self._jobs: dict[str, object] = {}
+        self._segmentation = None
+        self._modeling_dirty = True
+        self._label_timer = None
 
     @property
     def module_dir(self) -> Path:
@@ -129,15 +192,27 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
     # -- setup ---------------------------------------------------------------------------
     def setup(self) -> None:
         ScriptedLoadableModuleWidget.setup(self)
+        reload_box = getattr(self, "reloadCollapsibleButton", None)
+        if reload_box is not None:
+            reload_box.collapsed = True
+            reload_box.visible = False
+        self.layout.setContentsMargins(0, 0, 0, 0)
+        self.layout.setSpacing(0)
         if dependencies_satisfied(self.module_dir):
             self._build()
         else:
             self._build_installer()
-        self.layout.addStretch(1)
 
     def _build_installer(self) -> None:
-        box = qt.QGroupBox(_("Python packages needed"))
+        box = qt.QWidget()
         lay = qt.QVBoxLayout(box)
+        lay.setContentsMargins(16, 16, 16, 16)
+        title = qt.QLabel(_("One more step"))
+        f = qt.QFont(title.font)
+        f.setBold(True)
+        f.setPointSizeF(f.pointSizeF() * 1.3)
+        title.setFont(f)
+        lay.addWidget(title)
         reqs = ", ".join(str(r) for r in _requirements(self.module_dir))
         text = qt.QLabel(
             _(
@@ -150,7 +225,8 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         lay.addWidget(text)
         button = qt.QPushButton(_("Install and continue"))
         lay.addWidget(button)
-        self.layout.insertWidget(0, box)
+        lay.addStretch(1)
+        self.layout.addWidget(box)
 
         def install():
             with slicer.util.tryWithErrorDisplay(
@@ -159,730 +235,835 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                 install_dependencies(self.module_dir)
                 box.deleteLater()
                 self._build()
+                if slicer.util.selectedModule() == "ImzDesk":
+                    self.enter()
 
         button.connect("clicked()", install)
 
     def _build(self) -> None:
+        from ImzDeskWidgets.browser import ImageBrowser
         from ImzDeskWidgets.common import JobMonitor, setting
-        from ImzDeskWidgets.modeling import ModelingPanel
-        from ImzDeskWidgets.optical import OpticalPanel
-        from ImzDeskWidgets.rgb import RgbPanel
+        from ImzDeskWidgets.display import COLORMAPS, DisplayPage
+        from ImzDeskWidgets.inspector import Inspector
+        from ImzDeskWidgets.labels import LabelsPage
+        from ImzDeskWidgets.metadata import MetadataPage
+        from ImzDeskWidgets.modeling import Dashboard, ModelingSetupPage
+        from ImzDeskWidgets.optical import OpticalPage
+        from ImzDeskWidgets.shell import Shell
+        from ImzDeskWidgets.style import stylesheet
+        from ImzDeskWidgets.viewer import ViewInteraction
 
         register_wand_effect()
         self.logic = ImzDeskLogic()
         self.monitor = JobMonitor(2)
-        self.thumbs = JobMonitor(1)
         self.logic.run_modal = self.monitor.run_modal
-        layout = self.layout
-        insert_at = 0
 
-        def add_section(title: str):
-            nonlocal insert_at
-            box = ctk.ctkCollapsibleButton()
-            box.text = title
-            layout.insertWidget(insert_at, box)
-            insert_at += 1
-            return box
+        self.colormap = setting("Colormap", "Inferno")
+        if self.colormap not in COLORMAPS:
+            self.colormap = "Inferno"
+        self.layout_mode = setting("LayoutMode", "split")
+        if self.layout_mode not in ("msi", "split", "overlay"):
+            self.layout_mode = "split"
+        self.spectrum_visible = setting("SpectrumVisible", "false") in (True, "true")
+        self.linked = setting("Linked", "true") in (True, "true")
+        try:
+            self.opacity = min(1.0, max(0.0, float(setting("Opacity", 0.5))))
+        except (TypeError, ValueError):
+            self.opacity = 0.5
 
-        # Workspace -----------------------------------------------------------------------
-        ws_box = add_section(_("Workspace"))
-        ws = qt.QFormLayout(ws_box)
-        self.path_edit = ctk.ctkPathLineEdit()
-        self.path_edit.filters = ctk.ctkPathLineEdit.Dirs
-        self.path_edit.settingKey = "imzDesk/WorkspaceHistory"
-        self.path_edit.toolTip = _("Folder that contains imzML images, searched recursively")
-        ws.addRow(_("Folder:"), self.path_edit)
-        row = qt.QHBoxLayout()
-        self.filter_edit = qt.QLineEdit()
-        self.filter_edit.placeholderText = _("Filter by name…")
-        self.filter_edit.clearButtonEnabled = True
-        rescan = qt.QPushButton(_("Rescan"))
-        row.addWidget(self.filter_edit)
-        row.addWidget(rescan)
-        ws.addRow(row)
-        thumb_row = qt.QHBoxLayout()
-        self.thumb_check = qt.QCheckBox(_("Thumbnails:"))
-        self.thumb_check.checked = setting("ShowThumbnails", "true") in (True, "true")
-        self.thumb_combo = qt.QComboBox()
-        self.thumb_combo.toolTip = _("How thumbnails are drawn; stored in the workspace settings")
-        thumb_row.addWidget(self.thumb_check)
-        thumb_row.addWidget(self.thumb_combo, 1)
-        ws.addRow(thumb_row)
-        self.tree = qt.QTreeWidget()
-        self.tree.setHeaderLabels([_("Image"), _("Labels"), _("Optical")])
-        self.tree.setMinimumHeight(260)
-        self.tree.iconSize = qt.QSize(48, 48)
-        self.tree.header().setSectionResizeMode(0, qt.QHeaderView.Stretch)
-        self.tree.header().setStretchLastSection(False)
-        self.tree.toolTip = _("Double-click an image to open it")
-        ws.addRow(self.tree)
-        self.ws_status = qt.QLabel()
-        ws.addRow(self.ws_status)
+        css = stylesheet()
+        self.browser = ImageBrowser(self)
+        self.browser.styleSheet = css
+        self.inspector = Inspector()
+        self.inspector.styleSheet = css
+        self.display_page = self.inspector.add(DisplayPage(self))
+        self.labels_page = self.inspector.add(LabelsPage(self))
+        self.optical_page = self.inspector.add(OpticalPage(self))
+        self.metadata_page = self.inspector.add(MetadataPage(self))
+        self.setup_page = self.inspector.add(ModelingSetupPage(self))
+        self.inspector.set_visible_pages(IMAGE_PAGES)
+        self.layout.addWidget(self.inspector, 1)
+        self.dashboard = Dashboard(self)
+        self.dashboard.styleSheet = css
+        self.display_page.fill_colormaps()
+        self.display_page.set_colormap(self.colormap)
+        self.optical_page.opacity.value = self.opacity
+        self.optical_page.link_check.checked = self.linked
 
-        # Image -------------------------------------------------------------------------------
-        img_box = add_section(_("Image"))
-        img = qt.QFormLayout(img_box)
-        self.info_label = qt.QLabel(_("No image open."))
-        self.info_label.wordWrap = True
-        self.info_label.textInteractionFlags = qt.Qt.TextSelectableByMouse
-        img.addRow(self.info_label)
-        self.display_combo = qt.QComboBox()
-        self.display_combo.addItem(_("TIC"), "tic")
-        self.display_combo.addItem(_("Ion image"), "ion")
-        self.display_combo.addItem(_("False RGB"), "rgb")
-        img.addRow(_("Show:"), self.display_combo)
-        self.cmap_combo = qt.QComboBox()
-        self.cmap_combo.addItems(COLORMAPS)
-        saved = setting("Colormap", "Inferno")
-        if saved in COLORMAPS:
-            self.cmap_combo.currentText = saved
-        img.addRow(_("Colormap:"), self.cmap_combo)
-        ion_row = qt.QHBoxLayout()
-        self.ion_mz = qt.QDoubleSpinBox()
-        self.ion_mz.setRange(0, 1e6)
-        self.ion_mz.decimals = 4
-        self.ion_mz.prefix = "m/z "
-        self.ion_tol = qt.QDoubleSpinBox()
-        self.ion_tol.setRange(0.0001, 100)
-        self.ion_tol.decimals = 4
-        self.ion_tol.value = 0.5
-        self.ion_tol.prefix = "± "
-        self.ion_button = qt.QPushButton(_("Show"))
-        ion_row.addWidget(self.ion_mz, 1)
-        ion_row.addWidget(self.ion_tol, 1)
-        ion_row.addWidget(self.ion_button)
-        img.addRow(_("Ion image:"), ion_row)
+        self.interaction = ViewInteraction(self._on_click, self._on_cursor, self._on_view_resized)
+        self.shell = Shell(self)
+        self.shell.build()
+        self.monitor.listeners.append(self._on_jobs)
 
-        spec_row = qt.QHBoxLayout()
-        self.spectrum_check = qt.QCheckBox(_("Show spectrum"))
-        self.spectrum_check.toolTip = _("Add a plot below the image")
-        self.pick_widget = slicer.qSlicerMarkupsPlaceWidget()
-        self.pick_widget.setMRMLScene(slicer.mrmlScene)
-        self.pick_widget.buttonsVisible = False
-        self.pick_widget.placeButton().show()
-        self.pick_widget.placeButton().text = _("Pick pixel")
-        self.pick_widget.placeButton().toolButtonStyle = qt.Qt.ToolButtonTextBesideIcon
-        self.mean_button = qt.QPushButton(_("Mean spectrum"))
-        spec_row.addWidget(self.spectrum_check)
-        spec_row.addWidget(self.pick_widget)
-        spec_row.addWidget(self.mean_button)
-        img.addRow(_("Spectrum:"), spec_row)
+        self._label_timer = qt.QTimer()
+        self._label_timer.setSingleShot(True)
+        self._label_timer.setInterval(1000)
+        self._label_timer.connect("timeout()", self._save_labels)
 
-        crop_row = qt.QHBoxLayout()
-        self.crop_edit_button = qt.QPushButton(_("Edit"))
-        self.crop_edit_button.toolTip = _("Drag the box handles in the view, then Apply")
-        self.crop_apply_button = qt.QPushButton(_("Apply"))
-        self.crop_clear_button = qt.QPushButton(_("Clear"))
-        self.crop_label = qt.QLabel()
-        for w in (self.crop_edit_button, self.crop_apply_button, self.crop_clear_button):
-            crop_row.addWidget(w)
-        crop_row.addWidget(self.crop_label, 1)
-        img.addRow(_("Crop:"), crop_row)
-
-        self.rgb_box = ctk.ctkCollapsibleGroupBox()
-        self.rgb_box.title = _("False RGB")
-        rgb_form = qt.QFormLayout(self.rgb_box)
-        self.rgb_panel = RgbPanel(rgb_form, self.on_compute_rgb)
-        img.addRow(self.rgb_box)
-        self.rgb_box.collapsed = True
-
-        # Optical -----------------------------------------------------------------------------
-        opt_box = add_section(_("Optical image"))
-        opt = qt.QFormLayout(opt_box)
-        self.optical_panel = OpticalPanel(opt, self)
-        opt_box.collapsed = True
-
-        # Annotation ----------------------------------------------------------------------
-        ann_box = add_section(_("Annotation"))
-        ann = qt.QVBoxLayout(ann_box)
-        self.editor = slicer.qMRMLSegmentEditorWidget()
-        self.editor.setMRMLScene(slicer.mrmlScene)
-        self.editor.setSegmentationNodeSelectorVisible(False)
-        self.editor.setSourceVolumeNodeSelectorVisible(False)
-        self.editor.setSwitchToSegmentationsButtonVisible(False)
-        self.editor.setShow3DButtonVisible(False)
-        self.editor.unorderedEffectsVisible = False
-        self.editor.setEffectNameOrder(EFFECTS)
-        self.editor.enabled = False
-        ann.addWidget(self.editor)
-        buttons = qt.QHBoxLayout()
-        self.save_button = qt.QPushButton(_("Save labels"))
-        self.save_button.toolTip = _("Write the segments to the image's .imzDesk folder")
-        self.revert_button = qt.QPushButton(_("Revert"))
-        self.revert_button.toolTip = _("Discard changes since the last save")
-        buttons.addWidget(self.save_button)
-        buttons.addWidget(self.revert_button)
-        ann.addLayout(buttons)
-
-        # Metadata ----------------------------------------------------------------------------
-        meta_box = add_section(_("Metadata"))
-        meta = qt.QFormLayout(meta_box)
-        self.subject_edit = qt.QLineEdit()
-        meta.addRow(_("Subject ID:"), self.subject_edit)
-        self.fields_table = qt.QTableWidget(0, 2)
-        self.fields_table.setHorizontalHeaderLabels([_("Field"), _("Value")])
-        self.fields_table.horizontalHeader().setSectionResizeMode(qt.QHeaderView.Stretch)
-        self.fields_table.verticalHeader().hide()
-        self.fields_table.setMinimumHeight(120)
-        meta.addRow(self.fields_table)
-        mrow = qt.QHBoxLayout()
-        add_field = qt.QPushButton(_("Add field"))
-        remove_field = qt.QPushButton(_("Remove field"))
-        self.save_meta_button = qt.QPushButton(_("Save metadata"))
-        for b in (add_field, remove_field, self.save_meta_button):
-            mrow.addWidget(b)
-        meta.addRow(mrow)
-        meta_box.collapsed = True
-
-        # Modeling ----------------------------------------------------------------------------
-        model_box = add_section(_("Modeling"))
-        model = qt.QFormLayout(model_box)
-        self.modeling_panel = ModelingPanel(model, self)
-        model_box.collapsed = True
-        model_box.connect("contentsCollapsed(bool)", self._on_modeling_toggled)
-
-        # Connections -------------------------------------------------------------------------
-        self.path_edit.connect("currentPathChanged(QString)", self.on_workspace_changed)
-        rescan.connect("clicked()", self.refresh_tree)
-        self.filter_edit.connect("textChanged(QString)", self.apply_filter)
-        self.thumb_check.connect("toggled(bool)", self._on_thumb_toggled)
-        self.thumb_combo.connect("activated(int)", self._on_thumb_spec)
-        self.tree.connect("itemDoubleClicked(QTreeWidgetItem*,int)", self.on_item_activated)
-        self.display_combo.connect("activated(int)", self.on_display_changed)
-        self.cmap_combo.connect("currentTextChanged(QString)", self.on_colormap_changed)
-        self.ion_button.connect("clicked()", self.on_show_ion)
-        self.spectrum_check.connect("toggled(bool)", lambda on: self.apply_layout())
-        self.mean_button.connect("clicked()", self.on_mean_spectrum)
-        self.crop_edit_button.connect("clicked()", self.on_edit_crop)
-        self.crop_apply_button.connect("clicked()", self.on_apply_crop)
-        self.crop_clear_button.connect("clicked()", self.on_clear_crop)
-        self.save_button.connect("clicked()", self.on_save_labels)
-        self.revert_button.connect("clicked()", self.on_revert)
-        add_field.connect("clicked()", self.on_add_field)
-        remove_field.connect("clicked()", self.on_remove_field)
-        self.save_meta_button.connect("clicked()", self.on_save_metadata)
-        self.addObserver(
-            slicer.mrmlScene, slicer.mrmlScene.StartCloseEvent, self.on_scene_start_close
-        )
-        self.update_enabled()
+        self.addObserver(slicer.mrmlScene, slicer.mrmlScene.StartCloseEvent, self._on_scene_close)
+        self.update_pages()
+        self.sync()
 
         last = setting("Workspace", "")
         if last and os.path.isdir(last):
-            self.path_edit.currentPath = last
+            self.open_workspace(last)
 
     def cleanup(self) -> None:
         self.removeObservers()
-        for monitor in (self.monitor, self.thumbs):
-            if monitor is not None:
-                monitor.shutdown()
+        if self.monitor is not None:
+            self.monitor.shutdown()
+        if self.shell is not None:
+            self.shell.exit()
+        if self.interaction is not None:
+            self.interaction.restore()
 
     def enter(self) -> None:
-        if self.editor is not None:
-            self.ensure_editor_node()
-            self.editor.installKeyboardShortcuts()
-            self.editor.updateWidgetFromMRML()
+        if self.shell is None:
+            return
+        self.shell.enter()
+        self.labels_page.ensure_editor_node()
+        self.refresh_views(fit=True)
+        self.sync()
 
     def exit(self) -> None:
-        if self.editor is not None:
-            self.editor.setActiveEffect(None)
-            self.editor.uninstallKeyboardShortcuts()
+        if self.shell is None:
+            return
+        self.flush_saves()
+        self.set_tool("navigate")
+        self.interaction.restore()
+        self.shell.exit()
 
-    def on_scene_start_close(self, caller=None, event=None) -> None:
+    def leave(self) -> None:
+        """Show Slicer's own interface (the Data module)."""
+        slicer.util.selectModule("Data")
+
+    def _on_scene_close(self, caller=None, event=None) -> None:
+        self._unobserve_segmentation()
         if self.logic is not None:
             self.logic.forget_nodes()
-        self.update_info()
-        self.update_enabled()
+        self.tool = "navigate"
+        self.update_pages()
+        self.sync()
 
     # -- workspace -------------------------------------------------------------------------
-    def on_workspace_changed(self, path: str) -> None:
-        from ImzDeskWidgets.common import set_setting
+    def recent_workspaces(self) -> list[str]:
+        from ImzDeskWidgets.common import json_setting
 
-        if not path or not os.path.isdir(path):
+        return [p for p in json_setting("RecentWorkspaces", []) if isinstance(p, str)]
+
+    def choose_workspace(self) -> None:
+        start = str(self.logic.workspace.root) if self.logic.workspace else os.path.expanduser("~")
+        path = qt.QFileDialog.getExistingDirectory(
+            slicer.util.mainWindow(), _("Open a workspace folder"), start
+        )
+        if path:
+            self.open_workspace(path)
+
+    def open_workspace(self, path: str) -> None:
+        from ImzDeskWidgets.common import set_json_setting, set_setting
+
+        if not os.path.isdir(path):
+            slicer.util.errorDisplay(_("{path} is not a folder.").format(path=path))
             return
-        if not self.confirm_discard():
-            return
+        self.flush_saves()
+        self.close_image()
         with slicer.util.tryWithErrorDisplay(_("Could not open the workspace."), waitCursor=True):
-            self.logic.close_image()
             self.logic.open_workspace(path)
             set_setting("Workspace", path)
-            self.update_info()
-            self.refresh_tree()
-            self.update_enabled()
+            recent = [path] + [p for p in self.recent_workspaces() if p != path]
+            set_json_setting("RecentWorkspaces", recent[:8])
+        self.refresh_workspace()
 
-    def refresh_tree(self) -> None:
-        if self.logic is None or self.logic.workspace is None:
+    def refresh_workspace(self) -> None:
+        ws = self.logic.workspace
+        if ws is None:
+            self.entries = []
+            self.browser.set_entries(None, [])
             return
         with slicer.util.WaitCursor():
-            self.entries = self.logic.workspace.scan()
-        self.tree.clear()
-        self.items = {}
-        folders: dict[str, qt.QTreeWidgetItem] = {}
+            self.entries = ws.scan()
+        self.browser.set_entries(ws.root, self.entries)
+        self._modeling_dirty = True
+        if self.mode == "modeling":
+            self._refresh_modeling()
+        mw = slicer.util.mainWindow()
+        if mw is not None and self.shell is not None and self.shell.active:
+            mw.windowTitle = f"imzDesk — {ws.root.name}"
+        self.sync()
 
-        def folder_item(path: str):
-            if path == "":
-                return self.tree.invisibleRootItem()
-            if path not in folders:
-                parent_path, _sep, name = path.rpartition("/")
-                parent = folder_item(parent_path)
-                item = qt.QTreeWidgetItem(parent, [name])
-                item.setIcon(0, qt.QApplication.style().standardIcon(qt.QStyle.SP_DirIcon))
-                item.setFlags(qt.Qt.ItemIsEnabled)
-                folders[path] = item
-            return folders[path]
+    # -- images ----------------------------------------------------------------------------
+    def _submit(self, kind: str, label: str, work, done) -> None:
+        """Run ``work(job)`` in the background; ``done(result)`` runs unless a newer
+        job of the same ``kind`` was started or another image was opened meanwhile."""
+        from ImzDeskLib.jobs import Cancelled
 
-        for i, entry in enumerate(self.entries):
-            parent = folder_item(entry.folder)
-            item = qt.QTreeWidgetItem(parent, [entry.name, "", ""])
-            item.setData(0, qt.Qt.UserRole, i)
-            item.setToolTip(0, entry.id)
-            self.items[entry.id] = item
-            self._mark(item, entry)
-        self.tree.expandAll()
-        self.tree.resizeColumnToContents(1)
-        self.tree.resizeColumnToContents(2)
-        self.ws_status.text = _("{n} images").format(n=len(self.entries))
-        self.apply_filter(self.filter_edit.text)
-        self._fill_thumb_combo()
-        self.refresh_thumbnails()
-        self.modeling_panel.refresh()
+        previous = self._jobs.get(kind)
+        if previous is not None:
+            previous.cancel()
+        generation = self._generation
 
-    @staticmethod
-    def _mark(item, entry) -> None:
-        item.setText(1, "✓" if entry.has_sidecar("labels.npy") else "")
-        item.setText(2, "✓" if entry.has_sidecar("optical.yaml") else "")
+        def finish(job) -> None:
+            if self._jobs.get(kind) is job:
+                del self._jobs[kind]
+            if job.cancelled or generation != self._generation:
+                return
+            try:
+                result = job.result()
+            except Cancelled:
+                return
+            except Exception as exc:
+                log.exception("%s failed", label)
+                slicer.util.errorDisplay(f"{label.rstrip('…')}: {exc}")
+                return
+            done(result)
 
-    def apply_filter(self, text: str) -> None:
-        text = text.strip().lower()
+        self._jobs[kind] = self.monitor.submit(label, work, on_done=finish)
 
-        def visit(item) -> bool:
-            idx = item.data(0, qt.Qt.UserRole)
-            if idx is not None:
-                visible = not text or text in self.entries[int(idx)].id.lower()
-            else:
-                visible = False
-                for c in range(item.childCount()):
-                    visible = visit(item.child(c)) or visible
-            item.setHidden(not visible)
-            return visible
+    def open_entry(self, entry, then=None) -> None:
+        """Open ``entry`` in the background; ``then()`` runs once it is shown."""
+        from ImzDeskLib.jobs import Cancelled
 
-        root = self.tree.invisibleRootItem()
-        for c in range(root.childCount()):
-            visit(root.child(c))
-
-    def on_item_activated(self, item, column) -> None:
-        idx = item.data(0, qt.Qt.UserRole)
-        if idx is None:
-            return
-        entry = self.entries[int(idx)]
         if self.logic.entry is not None and self.logic.entry.id == entry.id:
+            if then is not None:
+                then()
             return
-        if not self.confirm_discard():
-            return
-        self.open_entry(entry)
+        self.flush_saves()
+        self._generation += 1
+        generation = self._generation
+        for job in self._jobs.values():
+            job.cancel()
+        self._jobs = {}
+        self.browser.set_current(entry.id)
+        if self.shell.toolbar is not None:
+            self.shell.toolbar.title.text = entry.name
+            self.shell.toolbar.folder.text = _("opening…")
 
-    def open_entry(self, entry) -> None:
         def work(job):
             from ImzDeskLib.cache import open_image, tic_values
 
+            job.report(0.0, _("Opening {name}").format(name=entry.name))
             image, cache = open_image(entry.path, entry.ibd_path)
-            job.report(0.0, _("Reading {name}…").format(name=entry.name))
-            tic = tic_values(image, cache, lambda f: job.report(f))
+            try:
+                tic = tic_values(image, cache, lambda f: job.report(f))
+            except BaseException:
+                image.close()
+                raise
             return image, cache, tic
 
-        try:
-            image, cache, tic = self.monitor.run_modal(
-                _("Reading {name}…").format(name=entry.name), work, cancellable=False
-            )
-        except Exception as exc:
-            slicer.util.errorDisplay(
-                _("Could not open {name}: {error}").format(name=entry.name, error=exc)
-            )
-            return
-        with slicer.util.tryWithErrorDisplay(
-            _("Could not open {name}.").format(name=entry.name), waitCursor=True
-        ):
-            self.logic.load(entry, image, cache, tic, colormap=self.cmap_combo.currentText)
-            self.ensure_editor_node()
-            self.editor.setSegmentationNode(self.logic.segmentation_node)
-            self.editor.setSourceVolumeNode(self.logic.volume_node)
-            self.pick_widget.setCurrentNode(self.logic.spectrum.ensure_point())
-            self.display_combo.setCurrentIndex(0)
-            lo, hi = image.mz_range
-            self.ion_mz.setRange(0, hi + 100)
-            if not lo <= self.ion_mz.value <= hi:
-                self.ion_mz.value = round((lo + hi) / 2, 2)
-            self.show_metadata()
-            self.optical_panel.update()
-            self.apply_layout()
-            if image.optical_path is not None and image.transform is not None:
-                self.optical_panel.show()
-        self.update_info()
-        self.update_enabled()
+        def finish(job) -> None:
+            stale = generation != self._generation
+            try:
+                image, cache, tic = job.result()
+            except Cancelled:
+                return
+            except Exception as exc:
+                log.exception("opening %s failed", entry.id)
+                if not stale:
+                    self.browser.set_current(self.logic.entry.id if self.logic.entry else None)
+                    self.sync()
+                    slicer.util.errorDisplay(
+                        _("Could not open {name}: {error}").format(name=entry.name, error=exc)
+                    )
+                return
+            if stale:
+                image.close()
+                return
+            self._show_entry(entry, image, cache, tic)
+            if then is not None:
+                then()
 
-    def ensure_editor_node(self) -> None:
-        """Give the embedded Segment Editor its own parameter node (recreated after a scene close)."""
-        node = slicer.mrmlScene.GetSingletonNode("ImzDesk", "vtkMRMLSegmentEditorNode")
-        if node is None:
-            node = slicer.vtkMRMLSegmentEditorNode()
-            node.SetSingletonTag("ImzDesk")
-            slicer.mrmlScene.AddNode(node)
-        if self.editor.mrmlSegmentEditorNode() is not node:
-            self.editor.setMRMLSegmentEditorNode(node)
-
-    # -- thumbnails ------------------------------------------------------------------------
-    def _fill_thumb_combo(self) -> None:
-        from ImzDeskWidgets.rgb import load_presets
-
-        spec = self.logic.workspace.settings.thumbnail
-        self.thumb_combo.clear()
-        self.thumb_combo.addItem(_("TIC ({cmap})").format(cmap=self.cmap_combo.currentText), "")
-        for name in load_presets():
-            self.thumb_combo.addItem(_("False RGB: {name}").format(name=name), name)
-        if spec.mode == "rgb":
-            idx = self.thumb_combo.findData(spec.name)
-            if idx < 0:  # preset not known to this user: keep the workspace's copy
-                self.thumb_combo.addItem(_("False RGB: {name}").format(name=spec.name), spec.name)
-                idx = self.thumb_combo.count - 1
-            self.thumb_combo.setCurrentIndex(idx)
-
-    def _on_thumb_spec(self, index: int) -> None:
-        from ImzDeskLib.features import ThumbnailSpec
-        from ImzDeskWidgets.rgb import load_presets
-
-        name = self.thumb_combo.itemData(index)
-        settings = self.logic.workspace.settings
-        if not name:
-            spec = ThumbnailSpec(cmap=self.cmap_combo.currentText)
-        else:
-            presets = load_presets()
-            params = presets.get(name) or settings.thumbnail.rgb
-            spec = ThumbnailSpec(mode="rgb", rgb=params, name=name)
-        if spec != settings.thumbnail:
-            settings.thumbnail = spec
-            self.logic.workspace.save_settings(settings)
-        self.refresh_thumbnails()
-
-    def _on_thumb_toggled(self, on: bool) -> None:
-        from ImzDeskWidgets.common import set_setting
-
-        set_setting("ShowThumbnails", "true" if on else "false")
-        self.refresh_thumbnails()
-
-    def refresh_thumbnails(self) -> None:
-        """Draw thumbnails of every image in the background."""
-        from ImzDeskLib.cache import open_image
-        from ImzDeskLib.features import thumbnail
-        from ImzDeskWidgets.common import colormap_lut, png_icon
-
-        self.thumbs.cancel_all()
-        blank = qt.QIcon()
-        for item in self.items.values():
-            item.setIcon(0, blank)
-        if not self.thumb_check.checked or self.logic.workspace is None:
-            self.tree.iconSize = qt.QSize(16, 16)
-            return
-        self.tree.iconSize = qt.QSize(48, 48)
-        spec = self.logic.workspace.settings.thumbnail
-        if spec.mode == "tic":
-            spec = spec.model_copy(update={"cmap": self.cmap_combo.currentText})
-        lut = colormap_lut(spec.cmap)
-
-        for entry in self.entries:
-
-            def work(job, entry=entry):
-                job.report()
-                image, cache = open_image(entry.path, entry.ibd_path)
-                try:
-                    return thumbnail(image, cache, spec, lut)
-                finally:
-                    image.close()
-
-            def done(job, entry=entry):
-                if job.cancelled:
-                    return
-                item = self.items.get(entry.id)
-                try:
-                    data = job.result()
-                except Exception as exc:
-                    log.warning("no thumbnail for %s: %s", entry.id, exc)
-                    if item is not None:
-                        item.setToolTip(0, f"{entry.id}\n{exc}")
-                    return
-                if item is not None:
-                    item.setIcon(0, png_icon(data))
-
-            self.thumbs.submit(entry.id, work, on_done=done)
-
-    # -- image -----------------------------------------------------------------------------
-    def update_info(self) -> None:
-        img = self.logic.image if self.logic else None
-        if img is None:
-            self.info_label.text = _("No image open.")
-            self.crop_label.text = ""
-            return
-        h, w = img.shape
-        mpp = (
-            f"{img.mpp[0]:g} × {img.mpp[1]:g} µm/px"
-            if img.mpp
-            else _("unknown resolution (shown as 100 µm/px)")
-        )
-        lo, hi = img.mz_range
-        self.info_label.text = (
-            f"<b>{img.name}</b><br>{h} × {w} px · {mpp}<br>"
-            f"{img.n_spectra:,} spectra · {img.mode} · {img.spectrum_type}<br>"
-            f"m/z {lo:.2f} – {hi:.2f}"
-        )
-        c = img.crop
-        self.crop_label.text = (
-            _("rows {y0}–{y1}, columns {x0}–{x1}").format(
-                y0=c.y0, y1=c.y1 - 1, x0=c.x0, x1=c.x1 - 1
-            )
-            if c
-            else _("whole image")
+        self._jobs["open"] = self.monitor.submit(
+            _("Opening {name}").format(name=entry.name), work, on_done=finish
         )
 
-    def apply_layout(self, side_by_side: bool | None = None) -> None:
-        """Arrange the views for the current options."""
-        from ImzDeskWidgets.views import set_layout
+    def _show_entry(self, entry, image, cache, tic) -> None:
+        if self.tool == "crop":
+            self.set_tool("navigate")
+        self._unobserve_segmentation()
+        with slicer.util.tryWithErrorDisplay(_("Could not show {name}.").format(name=entry.name)):
+            self.logic.load(entry, image, cache, tic, colormap=self.colormap, clip=self.clip)
+            self.labels_page.attach(self.logic.segmentation_node, self.logic.volume_node)
+            self._observe_segmentation()
+        self.display_page.set_mode("tic")
+        self.update_pages()
+        if self.tool == "landmark":
+            self.set_tool("navigate")
+        elif self.tool in PAINT_TOOLS:
+            self.labels_page.set_tool(self.tool)
+        self.refresh_views(fit=True)
+        self._load_optical()
+        self.set_save_state("idle")
+        self.sync()
 
-        if self.logic is None or self.logic.image is None:
+    def _load_optical(self) -> None:
+        image = self.logic.image
+        if image is None or image.optical_path is None:
             return
-        if side_by_side is None:
-            side_by_side = self.optical_panel.side_radio.checked and self.logic.optical.loaded
-        changed = set_layout(side_by_side, self.spectrum_check.checked)
-        self.logic.show_background(fit=changed)
-        self.optical_panel.assign_layers()
+        optical = self.logic.optical
 
-    def on_display_changed(self, index: int) -> None:
-        mode = self.display_combo.itemData(index)
-        if self.logic is None or self.logic.image is None:
+        def done(result) -> None:
+            optical.load(*result)
+            self.optical_page.update()
+            self.refresh_views()
+            self.sync()
+
+        self._submit("optical", _("Reading the optical image…"), optical.read, done)
+
+    def close_image(self) -> None:
+        self.flush_saves()
+        self._generation += 1
+        self._unobserve_segmentation()
+        if self.tool != "navigate":
+            self.set_tool("navigate")
+        self.logic.close_image()
+        self.browser.set_current(None)
+        self.update_pages()
+        self.sync()
+
+    def step(self, delta: int) -> None:
+        """Open the previous (-1) or next (+1) image of the browser."""
+        entries = self.browser.visible_entries()
+        if not entries:
             return
+        ids = [e.id for e in entries]
+        current = self.browser.current_id
+        i = ids.index(current) if current in ids else -1
+        j = (i + delta) % len(entries) if i >= 0 else 0
+        self.open_entry(entries[j])
+
+    def previous_image(self) -> None:
+        self.step(-1)
+
+    def next_image(self) -> None:
+        self.step(1)
+
+    def update_pages(self) -> None:
+        """Show the open image (or none) in every inspector page."""
+        image = self.logic.image if self.logic else None
+        entry = self.logic.entry if self.logic else None
+        self.display_page.update_image(image, entry)
+        ws = self.logic.workspace if self.logic else None
+        self.metadata_page.load(image, ws.settings.metadata_fields if (ws and image) else [])
+        self.optical_page.update()
+        self.labels_page.editor.enabled = image is not None
+
+    # -- display ---------------------------------------------------------------------------
+    def has_image(self) -> bool:
+        return self.logic is not None and self.logic.image is not None
+
+    def set_display(self, mode: str) -> None:
+        if not self.has_image():
+            return
+        self.display_page.set_mode(mode)
         if mode == "tic":
             self.logic.show_tic()
         elif mode == "ion":
-            self.on_show_ion()
+            self.show_ion()
         elif self.logic.rgb_node is not None:
             self.logic.show_rgb()
         else:
-            self.rgb_box.collapsed = False
-            self.rgb_panel._on_compute()
+            self.compute_rgb(self.display_page.rgb.params())
 
-    def on_colormap_changed(self, name: str) -> None:
+    def set_colormap(self, name: str) -> None:
         from ImzDeskWidgets.common import set_setting
 
+        self.colormap = name
         set_setting("Colormap", name)
-        if self.logic is not None:
-            self.logic.set_colormap(name)
-            if self.logic.workspace is not None:
-                self._fill_thumb_combo()
-                if self.logic.workspace.settings.thumbnail.mode == "tic":
-                    self.refresh_thumbnails()
+        self.logic.set_colormap(name)
 
-    def on_show_ion(self) -> None:
-        if self.logic is None or self.logic.image is None:
+    def set_clip(self, lo: float, hi: float) -> None:
+        self.clip = (lo, hi)
+        self.logic.set_clip(lo, hi)
+
+    def show_ion(self) -> None:
+        if not self.has_image():
             return
-        mz, tol = self.ion_mz.value, self.ion_tol.value
-        try:
-            values = self.monitor.run_modal(
-                _("Ion image at m/z {mz:g}…").format(mz=mz),
-                lambda job: self.logic.ion_values(mz, tol),
-            )
-        except Exception as exc:
-            slicer.util.errorDisplay(
-                _("Could not compute the ion image: {error}").format(error=exc)
-            )
-            return
-        self.logic.show_scalar(values, f"m/z {mz:g} ± {tol:g}")
-        self.display_combo.setCurrentIndex(self.display_combo.findData("ion"))
-
-    def on_compute_rgb(self, params) -> None:
-        from ImzDeskLib.features import false_rgb
-
-        if self.logic is None or self.logic.image is None:
-            return
-        image, cache = self.logic.image, self.logic.cache
-        try:
-            rgb = self.monitor.run_modal(
-                _("Computing false RGB ({method})…").format(method=params.method.upper()),
-                lambda job: false_rgb(image, cache, params, lambda f: job.report(f)),
-            )
-        except Exception as exc:
-            from ImzDeskLib.jobs import Cancelled
-
-            if not isinstance(exc, Cancelled):
-                slicer.util.errorDisplay(_("False RGB failed: {error}").format(error=exc))
-            return
-        self.logic.set_rgb(rgb, params)
-        self.logic.show_rgb()
-        self.display_combo.setCurrentIndex(self.display_combo.findData("rgb"))
-
-    def on_mean_spectrum(self) -> None:
-        if self.logic is None or self.logic.image is None:
-            return
-        if not self.spectrum_check.checked:
-            self.spectrum_check.checked = True
-        try:
-            mz, intensity = self.monitor.run_modal(
-                _("Mean spectrum…"), lambda job: self.logic.mean_spectrum(lambda f: job.report(f))
-            )
-        except Exception as exc:
-            slicer.util.errorDisplay(str(exc))
-            return
-        self.logic.spectrum.show_mean(mz, intensity)
-
-    # -- crop ------------------------------------------------------------------------------
-    def on_edit_crop(self) -> None:
-        self.logic.edit_crop()
-        self.crop_apply_button.enabled = True
-
-    def on_apply_crop(self) -> None:
-        with slicer.util.tryWithErrorDisplay(_("Could not save the crop.")):
-            self.logic.apply_crop()
-        self._after_crop()
-
-    def on_clear_crop(self) -> None:
-        self.logic.clear_crop()
-        self._after_crop()
-
-    def _after_crop(self) -> None:
-        self.crop_apply_button.enabled = False
-        self.update_info()
-        if self.display_combo.currentData == "rgb":
-            self.on_compute_rgb(self.logic.rgb_params or self.rgb_panel.params())
-        self.refresh_thumbnail_of(self.logic.entry)
-
-    def refresh_thumbnail_of(self, entry) -> None:
-        if entry is None or not self.thumb_check.checked:
-            return
-        from ImzDeskLib.cache import open_image
-        from ImzDeskLib.features import thumbnail
-        from ImzDeskWidgets.common import colormap_lut, png_icon
-
-        spec = self.logic.workspace.settings.thumbnail
-        if spec.mode == "tic":
-            spec = spec.model_copy(update={"cmap": self.cmap_combo.currentText})
-        lut = colormap_lut(spec.cmap)
+        mz, tol = self.display_page.ion_mz.value, self.display_page.ion_tol.value
+        self.display_page.set_mode("ion")
+        logic = self.logic
 
         def work(job):
-            image, cache = open_image(entry.path, entry.ibd_path)
-            try:
-                return thumbnail(image, cache, spec, lut)
-            finally:
-                image.close()
+            job.report(0.1, _("Ion image at m/z {mz:g}").format(mz=mz))
+            return logic.ion_values(mz, tol)
 
-        def done(job):
-            item = self.items.get(entry.id)
-            if item is not None and not job.cancelled:
-                try:
-                    item.setIcon(0, png_icon(job.result()))
-                except Exception as exc:
-                    log.warning("no thumbnail for %s: %s", entry.id, exc)
+        def done(values) -> None:
+            logic.show_scalar(values, f"m/z {mz:g} ± {tol:g}")
 
-        self.thumbs.submit(entry.id, work, on_done=done)
+        self._submit("display", _("Ion image at m/z {mz:g}…").format(mz=mz), work, done)
 
-    # -- annotation ------------------------------------------------------------------------
-    def confirm_discard(self) -> bool:
-        """Ask what to do with unsaved labels. Returns False to abort the action."""
-        if self.logic is None or not self.logic.has_unsaved_labels():
-            return True
-        answer = qt.QMessageBox.question(
-            slicer.util.mainWindow(),
-            _("Unsaved labels"),
-            _("The labels of {name} have unsaved changes.").format(name=self.logic.image.name),
-            qt.QMessageBox.Save | qt.QMessageBox.Discard | qt.QMessageBox.Cancel,
-            qt.QMessageBox.Save,
+    def compute_rgb(self, params) -> None:
+        from ImzDeskLib.features import false_rgb
+
+        if not self.has_image():
+            return
+        self.display_page.set_mode("rgb")
+        logic = self.logic
+        image, cache = logic.image, logic.cache
+
+        def work(job):
+            return false_rgb(image, cache, params, lambda f: job.report(f))
+
+        def done(rgb) -> None:
+            logic.set_rgb(rgb, params)
+            logic.show_rgb()
+            if self.display_page.mode.value == "rgb":
+                self.display_page.set_mode("rgb")
+
+        self._submit(
+            "display", _("False RGB ({method})…").format(method=params.method.upper()), work, done
         )
-        if answer == qt.QMessageBox.Cancel:
-            return False
-        if answer == qt.QMessageBox.Save:
-            return self.on_save_labels()
-        return True
 
-    def on_save_labels(self) -> bool:
-        with slicer.util.tryWithErrorDisplay(_("Could not save the labels."), waitCursor=True):
-            self.logic.save_labels()
-            self.refresh_row()
-            slicer.util.showStatusMessage(_("Labels saved."), 3000)
-            return True
-        return False
+    def set_spectrum_visible(self, on: bool) -> None:
+        from ImzDeskWidgets.common import set_setting
 
-    def on_revert(self) -> None:
-        if self.logic is None or self.logic.entry is None:
+        on = bool(on)
+        if on == self.spectrum_visible:
+            self.sync()
             return
-        entry = self.logic.entry
-        self.logic.close_image()
-        self.open_entry(entry)
+        self.spectrum_visible = on
+        set_setting("SpectrumVisible", "true" if on else "false")
+        self.refresh_views()
+        self.sync()
 
-    def refresh_row(self) -> None:
-        entry = self.logic.entry
-        if entry is None:
+    def show_mean_spectrum(self) -> None:
+        if not self.has_image():
             return
-        item = self.items.get(entry.id)
-        if item is not None:
-            self._mark(item, entry)
-        self.modeling_panel.refresh()
+        logic = self.logic
 
-    def _on_modeling_toggled(self, collapsed: bool) -> None:
-        if not collapsed:
-            self.modeling_panel.refresh()
+        def work(job):
+            return logic.mean_spectrum(lambda f: job.report(f, _("Mean spectrum")))
 
-    # -- metadata --------------------------------------------------------------------------
-    def show_metadata(self) -> None:
-        meta = self.logic.image.metadata
-        self.subject_edit.text = meta.subject_id
-        fields = dict.fromkeys(self.logic.workspace.settings.metadata_fields, "") | meta.fields
-        self.fields_table.setRowCount(0)
-        for key, value in fields.items():
-            self.on_add_field(key, value)
+        def done(result) -> None:
+            self.set_spectrum_visible(True)
+            logic.spectrum.show_mean(*result)
 
-    def on_add_field(self, key: str = "", value: str = "") -> None:
-        r = self.fields_table.rowCount
-        self.fields_table.insertRow(r)
-        self.fields_table.setItem(r, 0, qt.QTableWidgetItem(key))
-        self.fields_table.setItem(r, 1, qt.QTableWidgetItem(value))
+        self._submit("mean", _("Mean spectrum…"), work, done)
 
-    def on_remove_field(self) -> None:
-        rows = sorted({i.row() for i in self.fields_table.selectedIndexes()}, reverse=True)
-        for r in rows:
-            self.fields_table.removeRow(r)
-
-    def on_save_metadata(self) -> None:
-        fields = {}
-        for r in range(self.fields_table.rowCount):
-            k = self.fields_table.item(r, 0)
-            v = self.fields_table.item(r, 1)
-            key = k.text().strip() if k else ""
-            if key:
-                fields[key] = v.text() if v else ""
-        with slicer.util.tryWithErrorDisplay(_("Could not save the metadata.")):
-            self.logic.save_metadata(self.subject_edit.text.strip(), fields)
-            slicer.util.showStatusMessage(_("Metadata saved."), 3000)
-            self.modeling_panel.refresh()
-
-    def update_enabled(self) -> None:
-        has_image = self.logic is not None and self.logic.image is not None
-        for w in (
-            self.editor,
-            self.save_button,
-            self.revert_button,
-            self.save_meta_button,
-            self.subject_edit,
-            self.fields_table,
-            self.display_combo,
-            self.ion_mz,
-            self.ion_tol,
-            self.ion_button,
-            self.spectrum_check,
-            self.pick_widget,
-            self.mean_button,
-            self.crop_edit_button,
-            self.crop_clear_button,
-            self.rgb_panel.compute_button,
-        ):
-            w.enabled = has_image
-        self.crop_apply_button.enabled = has_image and self.logic.crop_roi is not None
+    def clear_probes(self) -> None:
         if self.logic is not None:
-            self.optical_panel.update()
+            self.logic.spectrum.clear_probes()
+
+    # -- tools -----------------------------------------------------------------------------
+    def set_tool(self, tool: str) -> None:
+        """Make ``tool`` the active tool (see :data:`ImzDeskWidgets.shell.TOOLS`)."""
+        if self.logic is None:
+            return
+        if not self.has_image() or self.mode != "images":
+            tool = "navigate"
+        if tool == "landmark" and not self.logic.optical.loaded:
+            slicer.util.showStatusMessage(_("Associate an optical image first."), 3000)
+            self.inspector.show_page("optical")
+            tool = "navigate"
+        previous = self.tool
+        if previous == "crop" and tool != "crop":
+            self._finish_crop(apply=True)
+        self.tool = tool
+        self.labels_page.set_tool(tool)
+        if tool in PAINT_TOOLS:
+            self.logic.set_segmentation_visible(True)
+            self.inspector.show_page("labels")
+        elif tool == "crop" and previous != "crop":
+            self.logic.edit_crop()
+            self.inspector.show_page("display")
+        elif tool == "landmark":
+            if self.layout_mode != "split":
+                self.set_layout_mode("split")
+            self.inspector.show_page("optical")
+        self.optical_page.set_placing(tool == "landmark")
+        if self.interaction is not None:
+            self.interaction.set_pan(tool not in PAINT_TOOLS)
+            self.interaction.click_enabled = tool in ("navigate", "landmark")
+        self.sync()
+
+    def _finish_crop(self, apply: bool) -> None:
+        if not self.has_image():
+            return
+        if apply:
+            with slicer.util.tryWithErrorDisplay(_("Could not save the crop.")):
+                changed = self.logic.apply_crop()
+                if changed:
+                    self.set_save_state("saved")
+                    self._crop_changed()
+        else:
+            self.logic.cancel_crop()
+
+    def _crop_changed(self) -> None:
+        self.display_page.update_crop(self.logic.image)
+        self._modeling_dirty = True
+        if self.logic.background == "rgb" and self.logic.rgb_params is not None:
+            self.compute_rgb(self.logic.rgb_params)
+
+    def reset_crop(self) -> None:
+        if not self.has_image():
+            return
+        if self.tool == "crop":
+            self.logic.cancel_crop()
+            self.tool = "navigate"
+            self.set_tool("navigate")
+        self.logic.clear_crop()
+        self._crop_changed()
+        self.set_save_state("saved")
+
+    def escape(self) -> None:
+        if self.tool == "crop":
+            self.logic.cancel_crop()
+            self.tool = "navigate"
+            self.set_tool("navigate")
+        elif self.tool != "navigate":
+            self.set_tool("navigate")
+
+    def confirm(self) -> None:
+        if self.tool == "crop":
+            self.set_tool("navigate")
+
+    def undo(self) -> None:
+        if self.has_image():
+            self.labels_page.undo()
+
+    def redo(self) -> None:
+        if self.has_image():
+            self.labels_page.redo()
+
+    def delete_selection(self) -> None:
+        if self.inspector.current == "optical":
+            self.optical_page.remove_selected_pair()
+
+    # -- views -----------------------------------------------------------------------------
+    def effective_layout(self) -> str:
+        """The image layout actually shown: ``"msi"`` without a loaded optical image."""
+        if self.mode != "images" or not self.has_image() or not self.logic.optical.loaded:
+            return "msi"
+        return self.layout_mode
+
+    def set_layout_mode(self, mode: str) -> None:
+        from ImzDeskWidgets.common import set_setting
+
+        self.layout_mode = mode
+        set_setting("LayoutMode", mode)
+        if self.tool == "landmark" and mode != "split":
+            self.set_tool("navigate")
+        self.refresh_views()
+        self.sync()
+
+    def set_overlay_opacity(self, value: float) -> None:
+        from ImzDeskWidgets.common import set_setting
+
+        self.opacity = max(0.0, min(1.0, float(value)))
+        set_setting("Opacity", self.opacity)
+        comp = self._composite("Red")
+        if comp is not None:
+            comp.SetForegroundOpacity(self.opacity)
+        self.sync()
+
+    def set_linked(self, on: bool) -> None:
+        from ImzDeskWidgets.common import set_setting
+
+        self.linked = bool(on)
+        set_setting("Linked", "true" if self.linked else "false")
+        if self.interaction is not None:
+            self.interaction.set_linked(self.linked and self.effective_layout() == "split")
+        self.sync()
+
+    @staticmethod
+    def _composite(name: str):
+        lm = slicer.app.layoutManager()
+        widget = lm.sliceWidget(name) if lm is not None else None
+        return widget.sliceLogic().GetSliceCompositeNode() if widget is not None else None
+
+    def refresh_views(self, fit: bool = False) -> None:
+        """Arrange the view layout and the layers each view shows."""
+        from ImzDeskWidgets.views import (
+            LAYOUT_MODELING,
+            apply_layout,
+            register_dashboard,
+            set_layout,
+        )
+
+        if self.logic is None or slicer.app.layoutManager() is None:
+            return
+        logic = self.logic
+        layout = self.effective_layout()
+        if self.mode == "modeling":
+            register_dashboard(self.dashboard)
+            changed = apply_layout(LAYOUT_MODELING)
+        else:
+            changed = set_layout(layout == "split", self.spectrum_visible and self.has_image())
+        red = self._composite("Red")
+        if red is not None:
+            bg = logic.background_node()
+            red.SetBackgroundVolumeID(bg.GetID() if bg is not None else None)
+            optical = logic.optical.registered if logic.optical.loaded else None
+            if layout == "overlay" and optical is not None:
+                red.SetForegroundVolumeID(optical.GetID())
+                red.SetForegroundOpacity(self.opacity)
+            else:
+                red.SetForegroundVolumeID(None)
+            pred = logic.prediction_node if self.mode == "modeling" else None
+            red.SetLabelVolumeID(pred.GetID() if pred is not None else None)
+            red.SetLabelOpacity(0.6)
+        if layout == "split":
+            yellow = self._composite("Yellow")
+            if yellow is not None:
+                yellow.SetBackgroundVolumeID(logic.optical.registered.GetID())
+                yellow.SetForegroundVolumeID(None)
+                yellow.SetLabelVolumeID(None)
+        logic.optical.set_points_visible(self.mode == "images")
+        if self.shell is not None and self.shell.active:
+            self.interaction.configure()
+            self.interaction.set_pan(self.tool not in PAINT_TOOLS)
+            self.interaction.clear_annotations()
+        self.interaction.set_linked(self.linked and layout == "split")
+        if self.spectrum_visible and self.has_image():
+            logic.spectrum.ensure_chart()
+        if changed or fit:
+            qt.QTimer.singleShot(0, self.fit_view)
+            qt.QTimer.singleShot(150, self.fit_view)
+
+    def _on_view_resized(self, name: str) -> None:
+        if name == "Red" or not self.linked:
+            self.fit_view(names=(name,))
+
+    def fit_view(self, names=("Red", "Yellow")) -> None:
+        """Zoom so the MSI fills its view (and the optical image fills its own).
+
+        Fitted views stay fitted when they are resized, until the user pans or zooms.
+        """
+        if not self.has_image():
+            return
+        self.interaction.autofit.update(names)
+        bounds = self.logic.msi_bounds()
+        if "Red" in names:
+            self.interaction.fit(bounds, ["Red"])
+        if self.effective_layout() == "split":
+            if self.linked:
+                self.interaction.set_linked(True)
+            elif "Yellow" in names:
+                self.interaction.fit(self.logic.optical.bounds() or bounds, ["Yellow"])
+
+    # -- interaction -----------------------------------------------------------------------
+    def _on_click(self, view: str, ras, shift: bool) -> None:
+        if not self.has_image() or self.mode != "images":
+            return
+        if self.tool == "landmark":
+            self.logic.optical.add_point(view, ras)
+            return
+        if self.tool != "navigate" or view != "Red":
+            return
+        yx = self.logic.ras_to_pixel(ras)
+        if yx is None:
+            return
+        if not self.logic.image.mask[yx]:
+            slicer.util.showStatusMessage(_("No spectrum at this pixel."), 2000)
+            return
+        if not self.spectrum_visible:
+            self.set_spectrum_visible(True)
+        try:
+            self.logic.spectrum.show_pixel(*yx, add=shift)
+        except Exception as exc:
+            log.exception("spectrum failed")
+            slicer.util.errorDisplay(_("Could not read the spectrum: {error}").format(error=exc))
+
+    def _on_cursor(self, view, ras) -> None:
+        if self.shell is None:
+            return
+        if view is None or not self.has_image():
+            self.shell.set_cursor_text("")
+            return
+        if view == "Yellow":
+            yx = self.logic.optical.optical_pixel(ras)
+            self.shell.set_cursor_text(
+                _("Optical  x {x}  y {y}").format(x=yx[1], y=yx[0]) if yx is not None else ""
+            )
+            return
+        yx = self.logic.ras_to_pixel(ras)
+        if yx is None:
+            self.shell.set_cursor_text("")
+            return
+        y, x = yx
+        parts = [f"x {x}   y {y}"]
+        value = self.logic.pixel_value(y, x)
+        if value is not None:
+            parts.append(value)
+        name = self.logic.class_at(y, x)
+        if name:
+            parts.append(name)
+        self.shell.set_cursor_text("   ·   ".join(parts))
+
+    # -- saving ----------------------------------------------------------------------------
+    def set_save_state(self, state: str, message: str = "") -> None:
+        if self.shell is not None and self.shell.toolbar is not None:
+            self.shell.toolbar.set_save_state(state, message)
+        if state == "error" and message:
+            slicer.util.showStatusMessage(_("Not saved: {error}").format(error=message), 8000)
+
+    def _observe_segmentation(self) -> None:
+        node = self.logic.segmentation_node
+        if node is None:
+            return
+        seg = node.GetSegmentation()
+        for name in (
+            "SegmentAdded",
+            "SegmentRemoved",
+            "SegmentModified",
+            "SourceRepresentationModified",
+            "SegmentsOrderModified",
+        ):
+            event = getattr(slicer.vtkSegmentation, name, None)
+            if event is not None:
+                self.addObserver(seg, event, self._on_labels_changed)
+        self._segmentation = seg
+
+    def _unobserve_segmentation(self) -> None:
+        if self._segmentation is not None:
+            self.removeObservers(self._on_labels_changed)
+            self._segmentation = None
+        if self._label_timer is not None and self._label_timer.isActive():
+            self._label_timer.stop()
+            self._save_labels()
+
+    def _on_labels_changed(self, caller=None, event=None) -> None:
+        self.labels_modified()
+
+    def labels_modified(self) -> None:
+        if not self.has_image():
+            return
+        self.set_save_state("pending")
+        self._label_timer.start()
+
+    def _save_labels(self) -> None:
+        if not self.has_image() or self.logic.segmentation_node is None:
+            return
+        try:
+            self.logic.save_labels()
+        except Exception as exc:
+            log.exception("saving the labels failed")
+            self.set_save_state("error", str(exc))
+            return
+        self.set_save_state("saved")
+        self.entry_changed()
+
+    def flush_saves(self) -> None:
+        """Write every pending change now."""
+        if self._label_timer is not None and self._label_timer.isActive():
+            self._label_timer.stop()
+            self._save_labels()
+        if self.metadata_page is not None:
+            self.metadata_page.flush()
+            self.optical_page.flush()
+
+    def entry_changed(self) -> None:
+        if self.logic is not None and self.logic.entry is not None:
+            self.browser.mark(self.logic.entry)
+        self._modeling_dirty = True
+
+    def metadata_changed(self) -> None:
+        self._modeling_dirty = True
+
+    def optical_changed(self) -> None:
+        """The optical image was associated, replaced or removed."""
+        if self.tool == "landmark":
+            self.set_tool("navigate")
+        self.optical_page.update()
+        self.entry_changed()
+        self.refresh_views()
+        self._load_optical()
+        self.sync()
+
+    # -- modeling --------------------------------------------------------------------------
+    def set_mode(self, mode: str) -> None:
+        """Switch between the ``"images"`` and ``"modeling"`` workspaces."""
+        if mode == self.mode or self.logic is None:
+            self.sync()
+            return
+        self.flush_saves()
+        if mode == "modeling":
+            self.set_tool("navigate")
+            self.mode = "modeling"
+            self.inspector.set_visible_pages(["experiment"])
+            self._refresh_modeling()
+            self.dashboard.refresh()
+        else:
+            self.mode = "images"
+            self.inspector.set_visible_pages(IMAGE_PAGES)
+            self.inspector.show_page("display")
+            self.logic.remove_prediction()
+            self.logic.set_segmentation_visible(True)
+        if self.shell is not None and self.shell.dock is not None:
+            self.shell.dock.visible = self.mode == "images"
+        self.refresh_views(fit=True)
+        self.sync()
+
+    def _refresh_modeling(self) -> None:
+        if self._modeling_dirty:
+            self.setup_page.refresh()
+            self._modeling_dirty = False
+
+    def show_run_image(self, run, image_id: str, overlay: str) -> None:
+        """Show an evaluated image of ``run`` with its prediction, its labels or neither."""
+        entry = next((e for e in self.entries if e.id == image_id), None)
+        if entry is None:
+            slicer.util.errorDisplay(
+                _("{image} is not in the workspace any more.").format(image=image_id)
+            )
+            return
+
+        def apply() -> None:
+            logic = self.logic
+            if overlay == "prediction":
+                try:
+                    raster = run.prediction(image_id)
+                except Exception as exc:
+                    slicer.util.errorDisplay(_("No prediction: {error}").format(error=exc))
+                    return
+                logic.show_prediction(raster, f"{run.title} prediction")
+                logic.set_segmentation_visible(False)
+            else:
+                logic.remove_prediction()
+                logic.set_segmentation_visible(overlay == "labels")
+            self.refresh_views()
+
+        self.open_entry(entry, then=apply)
+
+    # -- help ------------------------------------------------------------------------------
+    def show_shortcuts(self) -> None:
+        rows = []
+        for group, keys in SHORTCUTS:
+            rows.append(f"<tr><td colspan=2 style='padding-top:8px'><b>{group}</b></td></tr>")
+            for key, text in keys:
+                rows.append(
+                    f"<tr><td style='padding-right:18px'><code>{key}</code></td><td>{text}</td></tr>"
+                )
+        box = qt.QMessageBox(slicer.util.mainWindow())
+        box.windowTitle = _("Keyboard shortcuts")
+        box.textFormat = qt.Qt.RichText
+        box.text = "<table>" + "".join(rows) + "</table>"
+        box.exec_()
+
+    def open_docs(self) -> None:
+        qt.QDesktopServices.openUrl(qt.QUrl(DOCS_URL))
+
+    # -- state -----------------------------------------------------------------------------
+    def _on_jobs(self, jobs) -> None:
+        if self.shell is not None and self.shell.job_status is not None:
+            self.shell.job_status.update(jobs)
+
+    def sync(self) -> None:
+        """Show the current state in the tool bar and the pages."""
+        if self.shell is not None and self.shell.toolbar is not None:
+            self.shell.toolbar.sync()
+        if self.display_page is not None:
+            b = self.display_page.spectrum_button
+            b.blockSignals(True)
+            b.checked = self.spectrum_visible
+            b.blockSignals(False)
+            o = self.optical_page.opacity
+            o.blockSignals(True)
+            o.value = self.opacity
+            o.blockSignals(False)
+            lc = self.optical_page.link_check
+            lc.blockSignals(True)
+            lc.checked = self.linked
+            lc.blockSignals(False)
 
 
 #
@@ -910,6 +1091,9 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
         self.prediction_node = None
         self.prediction_colors = None
         self.background = "scalar"
+        self.clip = (1.0, 99.0)
+        self.scalar_name = "TIC"
+        self._labels_cache = None
         self.spectrum = SpectrumView(self)
         self.optical = OpticalView(self)
         self._new_ids: dict[str, int] = {}
@@ -928,7 +1112,9 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
 
         self.workspace = Workspace(path)
 
-    def load(self, entry, image=None, cache=None, tic=None, colormap: str = "Inferno") -> None:
+    def load(
+        self, entry, image=None, cache=None, tic=None, colormap: str = "Inferno", clip=None
+    ) -> None:
         """Show ``entry``: its TIC volume and label segmentation.
 
         ``image``, ``cache`` and ``tic`` may come from a worker thread that
@@ -942,10 +1128,14 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
         if tic is None:
             tic = tic_values(image, cache)
         self.entry, self.image, self.cache = entry, image, cache
+        if clip is not None:
+            self.clip = tuple(clip)
+        self.scalar_name = "TIC"
         self._tic = self._scalar = image.raster(tic)
         self.volume_node = self.create_volume(f"{image.name} TIC", self._tic, image.mpp)
         self.set_colormap(colormap)
         self.segmentation_node = self.create_segmentation(f"{image.name} labels")
+        self._labels_cache = (image.labels, {c.id: c.name for c in self.classes()})
         self.background = "scalar"
         if image.crop is not None:
             self.show_crop_outline()
@@ -975,6 +1165,7 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
         self.rgb_params = None
         self._new_ids = {}
         self._wand_features = None
+        self._labels_cache = None
         self.spectrum.forget()
         self.optical.forget()
 
@@ -1017,19 +1208,26 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
         slicer.util.updateVolumeFromArray(node, values[np.newaxis])
 
     def _window(self, node, raster) -> None:
-        """Window the display to the 1–99th percentile of the pixels inside the crop."""
+        """Window the display to the :attr:`clip` percentiles of the pixels inside the crop."""
         raster = np.asarray(raster, dtype=np.float32)
         valid = np.isfinite(raster)
         if self.image is not None and raster.shape == self.image.shape:
             valid &= self.image.crop_mask
         values = raster[valid]
-        lo, hi = np.percentile(values, [1, 99]) if values.size else (0.0, 1.0)
+        lo, hi = np.percentile(values, list(self.clip)) if values.size else (0.0, 1.0)
         display = node.GetDisplayNode()
         display.AutoWindowLevelOff()
         display.SetWindowLevelMinMax(float(lo), float(max(hi, lo + 1e-6)))
 
+    def set_clip(self, lo: float, hi: float) -> None:
+        """Map the ``lo``–``hi`` percentiles of the scalar image to the ends of the colormap."""
+        self.clip = (float(lo), float(max(hi, lo + 0.1)))
+        if self.volume_node is not None:
+            self._window(self.volume_node, self._scalar)
+
     def show_scalar(self, raster: np.ndarray, name: str) -> None:
         """Replace the scalar image (TIC or ion image) and show it."""
+        self.scalar_name = name
         self._fill_scalar(self.volume_node, raster)
         self.volume_node.SetName(f"{self.image.name} {name}")
         self._window(self.volume_node, raster)
@@ -1125,6 +1323,30 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
         h, w = self.image.shape
         return (int(y), int(x)) if 0 <= y < h and 0 <= x < w else None
 
+    def msi_bounds(self):
+        """``(R0, R1, A0, A1)`` of the MSI."""
+        if self.volume_node is None:
+            return None
+        b = [0.0] * 6
+        self.volume_node.GetRASBounds(b)
+        return b[0], b[1], b[2], b[3]
+
+    def pixel_value(self, y: int, x: int) -> str | None:
+        """What the MSI shows at ``(y, x)``, formatted for the status bar."""
+        if self.image is None or not self.image.mask[y, x]:
+            return _("no spectrum") if self.image is not None else None
+        if self.background == "rgb":
+            return None
+        return f"{self.scalar_name} {float(self._scalar[y, x]):.4g}"
+
+    def class_at(self, y: int, x: int) -> str | None:
+        """Name of the class painted at ``(y, x)`` (from the last saved or shown labels)."""
+        if self._labels_cache is None or self.segmentation_node is None:
+            return None
+        labels, names = self._labels_cache
+        cid = int(labels[y, x])
+        return names.get(cid)
+
     def displayed_values(self, view_widget=None) -> np.ndarray:
         """What the red view shows as the MSI: ``(h, w)`` scalars or ``(h, w, 3)`` colours.
 
@@ -1160,6 +1382,7 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
             self.crop_roi.CreateDefaultDisplayNodes()
             display = self.crop_roi.GetDisplayNode()
             display.SetFillOpacity(0.0)
+            display.SetPropertiesLabelVisibility(False)
             display.SetSelectedColor(1.0, 1.0, 1.0)
             display.SetColor(1.0, 1.0, 1.0)
             red = slice_node_id("Red")
@@ -1184,24 +1407,45 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
         self.crop_roi.GetDisplayNode().SetHandlesInteractive(True)
         self.crop_roi.SetDisplayVisibility(True)
 
-    def apply_crop(self) -> None:
-        """Save the crop given by the box and lock the box."""
+    def apply_crop(self) -> bool:
+        """Save the crop given by the box and lock the box; returns whether the crop changed.
+
+        A box around the whole image clears the crop.
+        """
         from ImzDeskLib.geometry import ras_to_crop
 
-        if self.crop_roi is None:
-            return
+        if self.crop_roi is None or not slicer.mrmlScene.IsNodePresent(self.crop_roi):
+            return False
         bounds = [0.0] * 6
         self.crop_roi.GetRASBounds(bounds)
         crop = ras_to_crop(bounds[:4], self.spacing_mm(self.image.mpp), self.image.shape)
-        self.image.save_crop(crop)
+        h, w = self.image.shape
+        new = None if crop == (0, 0, h, w) else crop
+        c = self.image.crop
+        old = (c.y0, c.x0, c.y1, c.x1) if c is not None else None
+        if new != old:
+            self.image.save_crop(new)
+        if self.image.crop is None:
+            self._remove_roi()
         self._crop_changed()
+        return new != old
+
+    def cancel_crop(self) -> None:
+        """Stop editing the crop without saving the box."""
+        if self.image is not None and self.image.crop is not None:
+            self.show_crop_outline()
+        else:
+            self._remove_roi()
+
+    def _remove_roi(self) -> None:
+        if self.crop_roi is not None and slicer.mrmlScene.IsNodePresent(self.crop_roi):
+            slicer.mrmlScene.RemoveNode(self.crop_roi)
+        self.crop_roi = None
 
     def clear_crop(self) -> None:
         """Use the whole image again."""
         self.image.save_crop(None)
-        if self.crop_roi is not None and slicer.mrmlScene.IsNodePresent(self.crop_roi):
-            slicer.mrmlScene.RemoveNode(self.crop_roi)
-        self.crop_roi = None
+        self._remove_roi()
         self._crop_changed()
 
     def show_crop_outline(self) -> None:
@@ -1300,6 +1544,7 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
         """Write the label raster and its classes; add new classes to the workspace."""
         labels, classes = self.labels_from_segmentation()
         self.image.save_labels(labels, classes)
+        self._labels_cache = (labels, {c.id: c.name for c in classes})
         if self.workspace is not None:
             settings = self.workspace.settings
             by_id = {c.id: c for c in settings.classes}
@@ -1311,6 +1556,12 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
             if changed:
                 settings.classes = list(by_id.values())
                 self.workspace.save_settings(settings)
+
+    def set_segmentation_visible(self, on: bool) -> None:
+        """Show or hide the painted labels."""
+        node = self.segmentation_node
+        if node is not None and node.GetDisplayNode() is not None:
+            node.GetDisplayNode().SetVisibility(on)
 
     # -- predictions -----------------------------------------------------------------------
     def show_prediction(self, raster: np.ndarray, name: str) -> None:
@@ -1651,9 +1902,23 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         self.assertIsNone(logic.prediction_node)
         logic.close_image()
 
+    def _wait(self, widget, condition=None, timeout: float = 60.0) -> None:
+        """Let background jobs finish (and ``condition()`` become true)."""
+        import time
+
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            slicer.app.processEvents()
+            time.sleep(0.01)
+            if not widget.monitor.jobs and (condition is None or condition()):
+                return
+        self.fail("timed out waiting for background jobs")
+
     def test_widget(self):
-        """Build the panel, open a workspace and an image, and use the main buttons."""
-        self._workspace(2)
+        """Build the workbench, open a workspace and images, and use the main controls."""
+        from imzdesk import Image
+
+        _logic, paths = self._workspace(2)
         parent = slicer.qMRMLWidget()
         parent.setLayout(qt.QVBoxLayout())
         parent.setMRMLScene(slicer.mrmlScene)
@@ -1661,25 +1926,63 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         widget.setup()
         if widget.logic is None:  # dependencies missing: nothing more to test
             return
-        widget.thumb_check.checked = True  # a per-user setting: do not depend on it
-        widget.path_edit.currentPath = str(self.root)
+        widget.open_workspace(str(self.root))
         self.assertEqual(len(widget.entries), 2)
+        self.assertEqual(len(widget.browser.items), 2)
         widget.open_entry(widget.entries[0])
-        self.assertIsNotNone(widget.logic.image)
-        widget.ion_mz.value = 200.0
-        widget.on_show_ion()
-        widget.rgb_panel.set_params(widget.rgb_panel.params())
-        widget.on_compute_rgb(widget.rgb_panel.params())
-        self.assertIsNotNone(widget.logic.rgb_node)
-        widget.spectrum_check.checked = True
-        widget.on_mean_spectrum()
-        widget.modeling_panel.refresh()
-        for _i in range(500):  # let the thumbnail jobs finish
-            slicer.app.processEvents()
-            if not widget.thumbs.jobs:
-                break
-            qt.QThread.msleep(20)
-        item = widget.items[widget.entries[0].id]
-        self.assertFalse(item.icon(0).isNull())
-        widget.logic.close_image()
+        self._wait(widget, lambda: widget.logic.image is not None)
+        self.assertEqual(widget.browser.current_id, widget.entries[0].id)
+
+        # display: ion image, false RGB, contrast, spectra
+        widget.display_page.ion_mz.value = 200.0
+        widget.show_ion()
+        self._wait(widget)
+        ion = slicer.util.arrayFromVolume(widget.logic.volume_node)[0]
+        self.assertEqual(ion[4, 3], 1 + 10 * 4 + 3)
+        widget.set_clip(5.0, 95.0)
+        self.assertEqual(widget.logic.clip, (5.0, 95.0))
+        widget.compute_rgb(widget.display_page.rgb.params())
+        self._wait(widget, lambda: widget.logic.rgb_node is not None)
+        widget.set_display("tic")
+        widget.set_spectrum_visible(True)
+        widget.show_mean_spectrum()
+        self._wait(widget, lambda: widget.logic.spectrum.mean is not None)
+        from ImzDeskLib.geometry import spacing_mm, yx_to_ras
+
+        r, a, _1 = yx_to_ras(spacing_mm(widget.logic.image.mpp)) @ [2, 3, 1]
+        widget._on_click("Red", (r, a, 0.0), False)
+        r, a, _1 = yx_to_ras(spacing_mm(widget.logic.image.mpp)) @ [4, 5, 1]
+        widget._on_click("Red", (r, a, 0.0), True)
+        self.assertEqual([(p.y, p.x) for p in widget.logic.spectrum.probes], [(2, 3), (4, 5)])
+        self.assertEqual(widget.logic.pixel_value(2, 3), f"TIC {1 + 10 * 2 + 3 + 50:.4g}")
+
+        # labels and metadata are saved automatically
+        node = widget.logic.segmentation_node
+        sid = node.GetSegmentation().GetNthSegmentID(0)
+        mask = np.zeros((1, 6, 8), np.uint8)
+        mask[0, 0, :] = 1
+        slicer.util.updateSegmentBinaryLabelmapFromArray(mask, node, sid, widget.logic.volume_node)
+        self.assertTrue(widget._label_timer.isActive())
+        widget.metadata_page.subject_edit.text = "P9"
+        widget.metadata_page._changed()
+        widget.flush_saves()
+        saved = Image(paths[0])
+        self.assertTrue((saved.labels[0] > 0).all())
+        self.assertEqual(saved.metadata.subject_id, "P9")
+        self.assertIsNotNone(widget.logic.class_at(0, 0))
+
+        # tools, modes and image navigation
+        widget.set_tool("crop")
+        self.assertIsNotNone(widget.logic.crop_roi)
+        widget.escape()
+        self.assertEqual(widget.tool, "navigate")
+        self.assertIsNone(widget.logic.image.crop)
+        widget.set_mode("modeling")
+        self.assertEqual(widget.inspector.current, "experiment")
+        self.assertEqual(widget.setup_page.images.rowCount, 1)
+        widget.set_mode("images")
+        widget.next_image()
+        self._wait(widget, lambda: widget.logic.entry.id == widget.entries[1].id)
+        widget.close_image()
+        self.assertIsNone(widget.logic.image)
         widget.cleanup()

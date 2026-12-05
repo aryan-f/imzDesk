@@ -16,11 +16,20 @@ set(MODULE_PYTHON_SCRIPTS
   ImzDeskLib/wand.py
   ImzDeskLib/workspace.py
   ImzDeskWidgets/__init__.py
+  ImzDeskWidgets/browser.py
   ImzDeskWidgets/common.py
+  ImzDeskWidgets/display.py
+  ImzDeskWidgets/icons.py
+  ImzDeskWidgets/inspector.py
+  ImzDeskWidgets/labels.py
+  ImzDeskWidgets/metadata.py
   ImzDeskWidgets/modeling.py
   ImzDeskWidgets/optical.py
   ImzDeskWidgets/rgb.py
+  ImzDeskWidgets/shell.py
   ImzDeskWidgets/spectrum.py
+  ImzDeskWidgets/style.py
+  ImzDeskWidgets/viewer.py
   ImzDeskWidgets/views.py
   ImzDeskEffects/MagicWand.py
   )
@@ -28,6 +37,8 @@ set(MODULE_PYTHON_SCRIPTS
 set(MODULE_PYTHON_RESOURCES
   Resources/Icons/${MODULE_NAME}.png
   Resources/requirements.txt
+  Resources/Icons/lucide.json
+  Resources/Icons/LICENSE-lucide.txt
   ImzDeskEffects/MagicWand.png
   )
 

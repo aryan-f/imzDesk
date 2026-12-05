@@ -1,9 +1,7 @@
-import io
-
 import numpy as np
 import pytest
 from ImzDeskLib.cache import open_image
-from ImzDeskLib.features import ThumbnailSpec, binned, false_rgb, ion_image, thumbnail
+from ImzDeskLib.features import binned, false_rgb, ion_image
 from ImzDeskLib.processing import RgbParams
 from ImzDeskLib.registration import (
     LandmarkSet,
@@ -14,7 +12,6 @@ from ImzDeskLib.registration import (
     save_landmarks,
 )
 from ImzDeskLib.workspace import Workspace
-from PIL import Image as PILImage
 
 from imzdesk import AffineTransform, Image
 
@@ -72,26 +69,6 @@ def test_false_rgb_respects_crop(two):
     cropped = false_rgb(img, cache, RgbParams())
     assert (cropped[4:] == 0).all() and cropped[:4].any()
     assert len(list(cache.directory.glob("rgb-*"))) == 2
-
-
-def test_thumbnails(two, monkeypatch):
-    img, cache = two
-    png = thumbnail(img, cache, ThumbnailSpec(), side=20)
-    pil = PILImage.open(io.BytesIO(png))
-    assert max(pil.size) == 20
-    assert thumbnail(img, cache, ThumbnailSpec(), side=20) == png  # from cache
-    lut = np.array([[1, 0, 0], [0, 0, 1]], float)
-    red = thumbnail(img, cache, ThumbnailSpec(cmap="RedBlue"), lut, side=20)
-    assert red != png
-    img.save_crop((0, 0, 4, 10))
-    rgb = thumbnail(img, cache, ThumbnailSpec(mode="rgb", rgb=RgbParams(), name="P"), side=20)
-    assert PILImage.open(io.BytesIO(rgb)).size == (20, 8)
-
-    def deny(*a, **k):
-        raise OSError("read-only")
-
-    monkeypatch.setattr("ImzDeskLib.features.atomic_write", deny)
-    assert thumbnail(img, cache, ThumbnailSpec(cmap="Other"), side=10)
 
 
 def test_landmark_fits():

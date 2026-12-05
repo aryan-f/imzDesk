@@ -1,10 +1,14 @@
-"""Optical image: association, display (overlay or side by side) and landmark registration.
+"""Optical image: association, display and landmark registration.
 
-Two volume nodes share the optical pixels. *Registered* sits under a linear
-transform that places it on the MSI (red view, as an overlay); *raw* stays in
-the optical image's own frame (yellow view, for placing landmarks). Landmarks
-are two markup lists whose ``n``-th points form pair ``n``: one in MSI space
-(red view) and one in the raw optical frame (yellow view).
+The optical pixels live in one vector volume under a linear transform that
+places them on the MSI, so the optical image is always shown in the MSI's
+frame: as an overlay in the red view, or on its own in the yellow view next to
+it (split layout), where both views can pan and zoom together.
+
+Landmarks are two markup lists whose ``n``-th points form pair ``n``: MSI
+points in the red view, and optical points in the yellow view. The optical
+list sits under the same transform as the image, so its points stay on the
+image's features while the transform is refitted.
 """
 
 from __future__ import annotations
@@ -20,13 +24,19 @@ from slicer.i18n import tr as _
 import slicer
 
 from .common import double_spin
-from .views import fit_slice, slice_node_id
+from .icons import icon
+from .inspector import Page
+from .style import Segmented, button, flat_button, form, hint, muted, section
+from .views import slice_node_id
 
 log = logging.getLogger(__name__)
 
 KIND_LABELS = {"rigid": _("Rigid"), "similarity": _("Similarity"), "affine": _("Affine")}
-MSI_COLOR = (0.95, 0.29, 0.2)
-OPTICAL_COLOR = (0.1, 0.6, 0.9)
+MSI_COLOR = (0.98, 0.45, 0.25)
+OPTICAL_COLOR = (0.2, 0.75, 1.0)
+IMAGE_FILTER = (
+    "*.png *.jpg *.jpeg *.tif *.tiff *.bmp *.webp *.ndpi *.svs *.mrxs *.scn *.vms *.bif *.svslide"
+)
 
 
 class OpticalView:
@@ -35,7 +45,6 @@ class OpticalView:
     def __init__(self, logic) -> None:
         self.logic = logic
         self.registered = None
-        self.raw = None
         self.transform_node = None
         self.msi_points = None
         self.optical_points = None
@@ -44,26 +53,25 @@ class OpticalView:
         self.stored_kind = "affine"
 
     @property
+    def raw(self):
+        """Kept for compatibility: the optical volume (shown through the transform)."""
+        return self.registered
+
+    @property
     def loaded(self) -> bool:
-        """Whether the optical volumes exist."""
-        return self.raw is not None and slicer.mrmlScene.IsNodePresent(self.raw)
+        """Whether the optical volume exists."""
+        return self.registered is not None and slicer.mrmlScene.IsNodePresent(self.registered)
 
     def clear(self) -> None:
         """Remove every node."""
-        for node in (
-            self.registered,
-            self.raw,
-            self.transform_node,
-            self.msi_points,
-            self.optical_points,
-        ):
+        for node in (self.registered, self.transform_node, self.msi_points, self.optical_points):
             if node is not None and slicer.mrmlScene.IsNodePresent(node):
                 slicer.mrmlScene.RemoveNode(node)
         self.forget()
 
     def forget(self) -> None:
         """Drop node references (after a scene close)."""
-        self.registered = self.raw = self.transform_node = None
+        self.registered = self.transform_node = None
         self.msi_points = self.optical_points = None
         self.level0_spacing = self.fit_mpp = None
 
@@ -85,14 +93,14 @@ class OpticalView:
             optical.level_downsamples, optical.level_shapes, image.optical_mpp, image.mpp
         )
         if job is not None:
-            job.report(0.1, _("Reading level {level} of the optical image").format(level=level))
+            job.report(0.1, _("Reading the optical image"))
         pixels = optical.read_level(level)
         h0, w0 = optical.shape
         h, w = pixels.shape[:2]
         return pixels, (h0 / h, w0 / w)
 
     def load(self, pixels: np.ndarray, downsample: tuple[float, float]) -> None:
-        """Create the optical volumes from pixels read by :meth:`read`."""
+        """Create the optical volume from pixels read by :meth:`read`."""
         from ImzDeskLib.geometry import level_geometry, spacing_mm
 
         self.clear()
@@ -112,14 +120,11 @@ class OpticalView:
         spacing, origin = level_geometry(self.level0_spacing, downsample)
         scene = slicer.mrmlScene
         name = Path(image.optical_path).name
-        self.raw = scene.AddNewNodeByClass("vtkMRMLVectorVolumeNode", f"{name} (optical)")
-        slicer.util.updateVolumeFromArray(self.raw, np.ascontiguousarray(pixels[np.newaxis]))
-        self.registered = scene.AddNewNodeByClass("vtkMRMLVectorVolumeNode", f"{name} (registered)")
-        self.registered.SetAndObserveImageData(self.raw.GetImageData())
-        for node in (self.raw, self.registered):
-            self.logic.place_volume(node, spacing, origin)
-            node.CreateDefaultDisplayNodes()
-            node.GetDisplayNode().SetInterpolate(True)
+        self.registered = scene.AddNewNodeByClass("vtkMRMLVectorVolumeNode", f"{name} (optical)")
+        slicer.util.updateVolumeFromArray(self.registered, np.ascontiguousarray(pixels[np.newaxis]))
+        self.logic.place_volume(self.registered, spacing, origin)
+        self.registered.CreateDefaultDisplayNodes()
+        self.registered.GetDisplayNode().SetInterpolate(True)
         self.transform_node = scene.AddNewNodeByClass(
             "vtkMRMLLinearTransformNode", f"{image.name} registration"
         )
@@ -142,6 +147,26 @@ class OpticalView:
         m = registration_ras(transform.matrix, self.level0_spacing, spacing_mm(image.mpp))
         self.transform_node.SetMatrixTransformToParent(slicer.util.vtkMatrixFromArray(m))
 
+    def bounds(self):
+        """``(R0, R1, A0, A1)`` of the registered optical image in the MSI frame."""
+        if not self.loaded:
+            return None
+        b = [0.0] * 6
+        self.registered.GetRASBounds(b)
+        return b[0], b[1], b[2], b[3]
+
+    def optical_pixel(self, ras_world) -> tuple[int, int] | None:
+        """Level-0 optical pixel ``(y, x)`` shown at a point of the MSI frame."""
+        from ImzDeskLib.geometry import ras_to_yx
+
+        if not self.loaded or self.transform_node is None:
+            return None
+        m = slicer.util.arrayFromTransformMatrix(self.transform_node)
+        local = np.linalg.solve(m, [ras_world[0], ras_world[1], 0.0, 1.0])
+        y, x = np.round(ras_to_yx(self.level0_spacing, local[:3])[0]).astype(int)
+        h, w = self.logic.image.optical.shape
+        return (int(y), int(x)) if 0 <= y < h and 0 <= x < w else None
+
     # -- landmarks -------------------------------------------------------------------------
     def _points(self, name: str, color, view: str):
         node = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLMarkupsFiducialNode", name)
@@ -150,7 +175,11 @@ class OpticalView:
         display = node.GetDisplayNode()
         display.SetSelectedColor(*color)
         display.SetColor(*color)
-        display.SetGlyphScale(2.5)
+        display.SetActiveColor(1.0, 1.0, 0.4)
+        display.SetGlyphType(slicer.vtkMRMLMarkupsDisplayNode.Circle2D)
+        display.SetGlyphScale(2.2)
+        display.SetTextScale(2.6)
+        display.SetPointLabelsVisibility(True)
         view_id = slice_node_id(view)
         if view_id:
             display.SetViewNodeIDs([view_id])
@@ -163,6 +192,7 @@ class OpticalView:
         image = self.logic.image
         self.msi_points = self._points(_("MSI landmarks"), MSI_COLOR, "Red")
         self.optical_points = self._points(_("Optical landmarks"), OPTICAL_COLOR, "Yellow")
+        self.optical_points.SetAndObserveTransformNodeID(self.transform_node.GetID())
         stored = load_landmarks(image)
         msi_m = yx_to_ras(spacing_mm(image.mpp))
         opt_m = yx_to_ras(self.level0_spacing)
@@ -174,6 +204,44 @@ class OpticalView:
             r, a, _1 = opt_m @ [*lm.optical, 1]
             self.optical_points.AddControlPoint(r, a, 0)
         self.stored_kind = stored.kind
+
+    def add_point(self, view: str, ras_world) -> None:
+        """Add a landmark where the user clicked.
+
+        A click in the red view adds an MSI point, in the yellow view an
+        optical point. If the clicked list already has a point waiting for its
+        partner, that point is moved instead, so a misplaced click is fixed by
+        clicking again.
+        """
+        import vtk
+
+        own, other = (
+            (self.msi_points, self.optical_points)
+            if view == "Red"
+            else (self.optical_points, self.msi_points)
+        )
+        if own is None or other is None:
+            return
+        n_own, n_other = own.GetNumberOfControlPoints(), other.GetNumberOfControlPoints()
+        p = vtk.vtkVector3d(ras_world[0], ras_world[1], 0.0)
+        if n_own > n_other:
+            own.SetNthControlPointPositionWorld(n_own - 1, p)
+        else:
+            own.AddControlPointWorld(p)
+
+    def waiting_for(self) -> str | None:
+        """Which view needs the next click to complete a pair (``"Red"``, ``"Yellow"`` or None)."""
+        if self.msi_points is None or self.optical_points is None:
+            return None
+        m, o = (
+            self.msi_points.GetNumberOfControlPoints(),
+            self.optical_points.GetNumberOfControlPoints(),
+        )
+        if m > o:
+            return "Yellow"
+        if o > m:
+            return "Red"
+        return None
 
     def landmark_set(self, kind: str):
         """The placed points as a :class:`LandmarkSet` (pairs by index; extras are unpaired)."""
@@ -187,10 +255,10 @@ class OpticalView:
             if node is None:
                 return out
             for i in range(node.GetNumberOfControlPoints()):
-                if not node.GetNthControlPointPositionVisibility(i):
-                    continue
                 pos = [0.0, 0.0, 0.0]
-                node.GetNthControlPointPosition(i, pos)
+                node.GetNthControlPointPosition(
+                    i, pos
+                )  # local: the optical frame for optical points
                 y, x = ras_to_yx(spacing, pos)[0]
                 out.append((round(float(y), 2), round(float(x), 2)))
             return out
@@ -233,139 +301,122 @@ class OpticalView:
             if node is not None:
                 node.RemoveAllControlPoints()
 
+    def set_points_visible(self, on: bool) -> None:
+        for node in (self.msi_points, self.optical_points):
+            if node is not None and node.GetDisplayNode() is not None:
+                node.GetDisplayNode().SetVisibility(on)
 
-class OpticalPanel:
-    """The "Optical image" section of the panel."""
 
-    def __init__(self, layout, widget) -> None:
-        self.widget = widget
-        self._observed = []
+class OpticalPage(Page):
+    """Inspector page "Optical image"."""
 
-        form = qt.QFormLayout()
-        layout.addRow(form)
-        self.candidates = qt.QComboBox()
-        self.candidates.toolTip = _("Image files next to the MSI")
-        form.addRow(_("Suggestions:"), self.candidates)
-        self.path_edit = ctk.ctkPathLineEdit()
-        self.path_edit.filters = ctk.ctkPathLineEdit.Files | ctk.ctkPathLineEdit.Readable
-        self.path_edit.nameFilters = [
-            _("Images") + " (*.png *.jpg *.jpeg *.tif *.tiff *.bmp *.webp *.ndpi *.svs *.mrxs"
-            " *.scn *.vms *.bif *.svslide)",
-            _("All files") + " (*)",
-        ]
-        form.addRow(_("File:"), self.path_edit)
-        mpp_row = qt.QHBoxLayout()
-        self.mpp_y = double_spin(0, 1e5, 0, 0.1, 4)
-        self.mpp_x = double_spin(0, 1e5, 0, 0.1, 4)
-        for w in (self.mpp_y, self.mpp_x):
-            w.specialValueText = _("from file")
-            w.suffix = " µm"
-        mpp_row.addWidget(self.mpp_y)
-        mpp_row.addWidget(qt.QLabel("×"))
-        mpp_row.addWidget(self.mpp_x)
-        form.addRow(_("Pixel size (y × x):"), mpp_row)
-        row = qt.QHBoxLayout()
-        self.associate_button = qt.QPushButton(_("Associate"))
-        self.associate_button.toolTip = _(
-            "Link this file to the MSI. Changing it discards the registration."
+    def __init__(self, controller) -> None:
+        Page.__init__(
+            self, "optical", _("Optical image"), "microscope", _("Optical image and registration")
         )
-        self.remove_button = qt.QPushButton(_("Remove"))
-        row.addWidget(self.associate_button)
-        row.addWidget(self.remove_button)
-        form.addRow(row)
-        self.info = qt.QLabel()
-        self.info.wordWrap = True
-        form.addRow(self.info)
+        self.c = controller
+        self._observed = []
+        self._refreshing = False
+        b = self.body
 
-        # display
-        self.show_button = qt.QPushButton(_("Show optical image"))
-        form.addRow(self.show_button)
-        mode_row = qt.QHBoxLayout()
-        self.overlay_radio = qt.QRadioButton(_("Overlay"))
-        self.side_radio = qt.QRadioButton(_("Side by side"))
-        self.overlay_radio.checked = True
-        mode_row.addWidget(self.overlay_radio)
-        mode_row.addWidget(self.side_radio)
-        form.addRow(_("View:"), mode_row)
+        # association ----------------------------------------------------------------------
+        self.remove_button = flat_button("trash-2", _("Remove the optical image from this MSI"))
+        b.addWidget(section(_("Image"), self.remove_button))
+        self.status = qt.QLabel()
+        self.status.wordWrap = True
+        b.addWidget(self.status)
+        self.details = muted("")
+        b.addWidget(self.details)
+        fl = form()
+        file_row = qt.QHBoxLayout()
+        self.candidates = qt.QComboBox()
+        self.candidates.toolTip = _("Images next to the MSI; pick one to associate it")
+        self.browse_button = flat_button("folder-open", _("Choose another file…"))
+        file_row.addWidget(self.candidates, 1)
+        file_row.addWidget(self.browse_button)
+        fl.addRow(_("File"), file_row)
+        mpp_row = qt.QHBoxLayout()
+        self.mpp_x = double_spin(0, 1e5, 0, 0.1, 3)
+        self.mpp_y = double_spin(0, 1e5, 0, 0.1, 3)
+        for w in (self.mpp_x, self.mpp_y):
+            w.specialValueText = _("auto")
+            w.suffix = " µm"
+            w.keyboardTracking = False
+            w.toolTip = _("Pixel size override; 'auto' uses the file's own")
+        mpp_row.addWidget(self.mpp_x)
+        mpp_row.addWidget(qt.QLabel("×"))
+        mpp_row.addWidget(self.mpp_y)
+        fl.addRow(_("Pixel size"), mpp_row)
+        b.addLayout(fl)
+
+        # view ------------------------------------------------------------------------------
+        b.addWidget(section(_("View")))
+        vf = form()
         self.opacity = ctk.ctkSliderWidget()
         self.opacity.minimum, self.opacity.maximum, self.opacity.singleStep = 0, 1, 0.05
+        self.opacity.decimals = 2
         self.opacity.value = 0.5
-        form.addRow(_("Overlay opacity:"), self.opacity)
+        self.opacity.toolTip = _("Opacity of the optical image in the Overlay layout")
+        vf.addRow(_("Overlay"), self.opacity)
+        self.link_check = qt.QCheckBox(_("Pan and zoom both views together"))
+        self.link_check.checked = True
+        vf.addRow(_("Split"), self.link_check)
+        b.addLayout(vf)
 
-        # registration
-        reg = qt.QGroupBox(_("Landmark registration"))
-        reg_form = qt.QFormLayout(reg)
-        self.kind_combo = qt.QComboBox()
-        for key, label in KIND_LABELS.items():
-            self.kind_combo.addItem(label, key)
-        self.kind_combo.setCurrentIndex(self.kind_combo.findData("affine"))
-        reg_form.addRow(_("Transform:"), self.kind_combo)
-        place_row = qt.QHBoxLayout()
-        self.place_msi = slicer.qSlicerMarkupsPlaceWidget()
-        self.place_optical = slicer.qSlicerMarkupsPlaceWidget()
-        for w, label in ((self.place_msi, _("MSI")), (self.place_optical, _("Optical"))):
-            w.setMRMLScene(slicer.mrmlScene)
-            w.buttonsVisible = False
-            w.placeButton().show()
-            w.placeButton().text = label
-            w.placeButton().toolButtonStyle = qt.Qt.ToolButtonTextBesideIcon
-            w.placeMultipleMarkups = slicer.qSlicerMarkupsPlaceWidget.ForcePlaceMultipleMarkups
-            place_row.addWidget(w)
-        reg_form.addRow(_("Place points on:"), place_row)
-        hint = qt.QLabel(
-            _(
-                "Place matching points on the MSI (left view) and the optical image "
-                "(right view); the n-th points of both form a pair."
-            )
+        # registration ---------------------------------------------------------------------
+        self.reset_button = flat_button(
+            "rotate-ccw", _("Delete the stored registration and landmarks")
         )
-        hint.wordWrap = True
-        reg_form.addRow(hint)
+        b.addWidget(section(_("Registration"), self.reset_button))
+        self.kind = Segmented([(k, v, None) for k, v in KIND_LABELS.items()], self._on_kind)
+        self.kind.set_value("affine")
+        b.addWidget(self.kind)
+        self.place_button = button(_("Place landmarks"), "map-pin", _("Landmark tool (L)"))
+        self.place_button.checkable = True
+        b.addWidget(self.place_button)
+        self.step_hint = hint("")
+        b.addWidget(self.step_hint)
         self.table = qt.QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(
-            [_("#"), _("MSI (y, x)"), _("Optical (y, x)"), _("Error (µm)")]
-        )
-        self.table.horizontalHeader().setSectionResizeMode(qt.QHeaderView.Stretch)
+        self.table.setHorizontalHeaderLabels(["#", _("MSI x, y"), _("Optical x, y"), _("Error")])
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(qt.QHeaderView.Stretch)
+        hh.setSectionResizeMode(0, qt.QHeaderView.ResizeToContents)
         self.table.verticalHeader().hide()
         self.table.selectionBehavior = qt.QAbstractItemView.SelectRows
         self.table.editTriggers = qt.QAbstractItemView.NoEditTriggers
-        self.table.setMinimumHeight(110)
-        reg_form.addRow(self.table)
+        self.table.setMinimumHeight(120)
+        self.table.alternatingRowColors = True
+        b.addWidget(self.table)
+        row = qt.QHBoxLayout()
         self.rmse = qt.QLabel()
-        reg_form.addRow(self.rmse)
-        buttons = qt.QHBoxLayout()
-        self.remove_pair_button = qt.QPushButton(_("Remove pair"))
-        self.clear_button = qt.QPushButton(_("Clear points"))
-        self.save_reg_button = qt.QPushButton(_("Save registration"))
-        self.save_reg_button.toolTip = _("Store the fitted transform and the landmarks")
-        self.reset_reg_button = qt.QPushButton(_("Reset"))
-        self.reset_reg_button.toolTip = _("Delete the stored registration and landmarks")
-        for b in (
-            self.remove_pair_button,
-            self.clear_button,
-            self.save_reg_button,
-            self.reset_reg_button,
-        ):
-            buttons.addWidget(b)
-        reg_form.addRow(buttons)
-        form.addRow(reg)
-        self.reg_box = reg
+        row.addWidget(self.rmse, 1)
+        self.remove_pair_button = flat_button("minus", _("Remove the selected pair (Delete)"))
+        self.clear_button = flat_button("trash-2", _("Remove every landmark"))
+        row.addWidget(self.remove_pair_button)
+        row.addWidget(self.clear_button)
+        b.addLayout(row)
+        self.finish()
+
+        self._save_timer = qt.QTimer()
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(700)
+        self._save_timer.connect("timeout()", self.save)
 
         self.candidates.connect("activated(int)", self._on_candidate)
-        self.associate_button.connect("clicked()", self._on_associate)
+        self.browse_button.connect("clicked()", self._on_browse)
+        self.mpp_x.connect("valueChanged(double)", lambda v: self._on_mpp())
+        self.mpp_y.connect("valueChanged(double)", lambda v: self._on_mpp())
         self.remove_button.connect("clicked()", self._on_remove)
-        self.show_button.connect("clicked()", self.show)
-        self.overlay_radio.connect("toggled(bool)", lambda on: self.apply_view())
-        self.opacity.connect("valueChanged(double)", self._on_opacity)
-        self.kind_combo.connect("currentIndexChanged(int)", lambda i: self.refresh_table())
-        self.remove_pair_button.connect("clicked()", self._on_remove_pair)
+        self.opacity.connect("valueChanged(double)", self.c.set_overlay_opacity)
+        self.link_check.connect("toggled(bool)", self.c.set_linked)
+        self.place_button.connect("clicked()", self._on_place)
+        self.remove_pair_button.connect("clicked()", self.remove_selected_pair)
         self.clear_button.connect("clicked()", self._on_clear_points)
-        self.save_reg_button.connect("clicked()", self._on_save)
-        self.reset_reg_button.connect("clicked()", self._on_reset)
-        self.update()
+        self.reset_button.connect("clicked()", self._on_reset)
 
     @property
     def logic(self):
-        return self.widget.logic
+        return self.c.logic
 
     @property
     def view(self) -> OpticalView:
@@ -373,74 +424,135 @@ class OpticalPanel:
 
     # -- state -----------------------------------------------------------------------------
     def update(self) -> None:
-        """Refresh after an image was opened or closed."""
+        """Refresh after an image was opened or closed, or the optical image changed."""
         image = self.logic.image if self.logic else None
         has_image = image is not None
         self.candidates.clear()
+        self.mpp_x.blockSignals(True)
+        self.mpp_y.blockSignals(True)
         if has_image:
             link = image.optical_link
-            self.candidates.addItem(_("(choose a file)"), "")
-            for p in self.logic.entry.optical_candidates():
-                self.candidates.addItem(p.name, str(p))
-            self.path_edit.currentPath = str(image.optical_path) if link else ""
+            current = image.optical_path
+            self.candidates.addItem(_("None"), "")
+            paths = list(self.logic.entry.optical_candidates())
+            if current is not None and all(p.resolve() != current.resolve() for p in paths):
+                paths.insert(0, current)
+            for p in paths:
+                self.candidates.addItem(icon("image"), p.name, str(p))
+                if current is not None and p.resolve() == current.resolve():
+                    self.candidates.setCurrentIndex(self.candidates.count - 1)
             mpp = link.mpp if link and link.mpp else (0.0, 0.0)
             self.mpp_y.value, self.mpp_x.value = mpp
+        self.mpp_x.blockSignals(False)
+        self.mpp_y.blockSignals(False)
         has_optical = has_image and image.optical_path is not None
-        for w in (self.candidates, self.path_edit, self.associate_button, self.mpp_y, self.mpp_x):
+        for w in (self.candidates, self.browse_button):
             w.enabled = has_image
-        self.remove_button.enabled = has_optical
-        self.show_button.enabled = has_optical
+        for w in (self.mpp_x, self.mpp_y, self.remove_button):
+            w.enabled = has_optical
         loaded = has_optical and self.view.loaded
-        for w in (self.overlay_radio, self.side_radio, self.opacity, self.reg_box):
+        for w in (
+            self.opacity,
+            self.link_check,
+            self.kind,
+            self.place_button,
+            self.table,
+            self.remove_pair_button,
+            self.clear_button,
+        ):
             w.enabled = loaded
+        if loaded:
+            self.kind.set_value(self.view.stored_kind)
         self._describe()
         self._observe_points()
-        self.refresh_table()
+        self.refresh_table(save=False)
 
     def _describe(self) -> None:
         image = self.logic.image if self.logic else None
-        if image is None or image.optical_path is None:
-            self.info.text = _("No optical image associated.") if image else ""
+        if image is None:
+            self.status.text = _("No image open.")
+            self.details.text = ""
+            return
+        if image.optical_path is None:
+            self.status.text = _("No optical image associated.")
+            self.details.text = _("Pick a file below. Images next to the MSI are suggested.")
             return
         try:
             optical = image.optical
         except Exception as exc:
-            self.info.text = _("Cannot read {path}: {error}").format(
-                path=image.optical_path.name, error=exc
-            )
+            self.status.text = _("Cannot read {name}").format(name=image.optical_path.name)
+            self.details.text = str(exc)
             return
         h, w = optical.shape
         mpp = image.optical_mpp
-        res = f"{mpp[0]:g} × {mpp[1]:g} µm/px" if mpp else _("unknown resolution")
-        reg = _("registered") if image.transform is not None else _("not registered")
-        self.info.text = (
-            f"{image.optical_path.name}: {h} × {w} px, {optical.n_levels} "
-            + _("levels")
-            + f", {res}; {reg}"
+        res = f"{mpp[1]:g} × {mpp[0]:g} µm/px" if mpp else _("unknown pixel size")
+        reg = (
+            "<span style='color:#2E9E5B'>● " + _("registered") + "</span>"
+            if image.transform is not None
+            else "<span style='color:#C77700'>● " + _("not registered") + "</span>"
         )
+        self.status.text = f"<b>{image.optical_path.name}</b> &nbsp; {reg}"
+        levels = _("{n} pyramid levels").format(n=optical.n_levels) if optical.n_levels > 1 else ""
+        self.details.text = ", ".join(t for t in (f"{w} × {h} px", res, levels) if t)
 
+    # -- association -----------------------------------------------------------------------
     def _on_candidate(self, index: int) -> None:
         path = self.candidates.itemData(index)
+        if not path:
+            if self.logic.image is not None and self.logic.image.optical_path is not None:
+                self._on_remove()
+            return
+        self.associate(path)
+
+    def _on_browse(self) -> None:
+        image = self.logic.image
+        if image is None:
+            return
+        start = str(
+            image.optical_path.parent if image.optical_path else self.logic.entry.path.parent
+        )
+        path = qt.QFileDialog.getOpenFileName(
+            slicer.util.mainWindow(),
+            _("Optical image"),
+            start,
+            _("Images") + f" ({IMAGE_FILTER});;" + _("All files") + " (*)",
+        )
         if path:
-            self.path_edit.currentPath = path
+            self.associate(path)
 
     def _mpp_override(self):
         y, x = self.mpp_y.value, self.mpp_x.value
         return (y, x) if y > 0 and x > 0 else None
 
-    def _on_associate(self) -> None:
+    def _on_mpp(self) -> None:
         image = self.logic.image
-        path = self.path_edit.currentPath
+        if image is None or image.optical_path is None:
+            return
+        override = self._mpp_override()
+        current = image.optical_link.mpp if image.optical_link else None
+        if (override is None and current is None) or (
+            override is not None and current is not None and tuple(current) == override
+        ):
+            return
+        if (self.mpp_x.value > 0) != (self.mpp_y.value > 0):
+            return  # wait for both
+        self.associate(str(image.optical_path), keep_registration=True)
+
+    def associate(self, path: str, keep_registration: bool = False) -> None:
+        image = self.logic.image
         if image is None or not path:
             return
+        same = (
+            image.optical_path is not None and Path(path).resolve() == image.optical_path.resolve()
+        )
         if (
-            image.transform is not None
-            and image.optical_path is not None
-            and Path(path).resolve() != image.optical_path.resolve()
+            not same
+            and image.transform is not None
             and not slicer.util.confirmOkCancelDisplay(
                 _("Associating a different file discards the current registration.")
             )
         ):
+            self.update()
             return
         with slicer.util.tryWithErrorDisplay(
             _("Could not open the optical image."), waitCursor=True
@@ -448,83 +560,63 @@ class OpticalPanel:
             from imzdesk import open_optical
 
             open_optical(path).close()  # fail early on unreadable files
+            transform = image.transform if (same and keep_registration) else None
             image.set_optical(path, self._mpp_override())
+            if transform is not None and image.transform is None:
+                image.save_transform(transform)
             self.view.clear()
-            self.widget.refresh_row()
-            self.update()
-            self.show()
+            self.c.optical_changed()
 
     def _on_remove(self) -> None:
         image = self.logic.image
-        if image is None:
+        if image is None or image.optical_path is None:
             return
         if not slicer.util.confirmOkCancelDisplay(
             _("Remove the optical image from this MSI? Its registration is deleted too.")
         ):
+            self.update()
             return
         from ImzDeskLib.registration import save_landmarks
 
         image.set_optical(None)
         save_landmarks(image, None)
         self.view.clear()
-        self.logic.show_background()
-        self.widget.refresh_row()
-        self.update()
-
-    # -- display ---------------------------------------------------------------------------
-    def show(self) -> None:
-        """Load (if needed) and display the optical image."""
-        image = self.logic.image
-        if image is None or image.optical_path is None:
-            return
-        if not self.view.loaded:
-            try:
-                pixels, downsample = self.widget.monitor.run_modal(
-                    _("Reading the optical image…"), self.view.read
-                )
-            except Exception as exc:
-                slicer.util.errorDisplay(
-                    _("Could not read the optical image: {error}").format(error=exc)
-                )
-                return
-            self.view.load(pixels, downsample)
-            self.kind_combo.setCurrentIndex(self.kind_combo.findData(self.view.stored_kind))
-        self.update()
-        self.apply_view()
-
-    def apply_view(self) -> None:
-        """Arrange the views for overlay or side-by-side display."""
-        if self.view.loaded:
-            self.widget.apply_layout(side_by_side=self.side_radio.checked)
-
-    def assign_layers(self) -> None:
-        """Put the optical image in the views of the current layout."""
-        lm = slicer.app.layoutManager()
-        if lm is None or not self.view.loaded:
-            return
-        red = lm.sliceWidget("Red").sliceLogic().GetSliceCompositeNode()
-        red.SetForegroundVolumeID(self.view.registered.GetID())
-        red.SetForegroundOpacity(self.opacity.value)
-        yellow = lm.sliceWidget("Yellow")
-        if yellow is not None and self.side_radio.checked:
-            comp = yellow.sliceLogic().GetSliceCompositeNode()
-            comp.SetBackgroundVolumeID(self.view.raw.GetID())
-            comp.SetForegroundVolumeID(None)
-            comp.SetLabelVolumeID(None)
-            fit_slice("Yellow")
-
-    def _on_opacity(self, value: float) -> None:
-        lm = slicer.app.layoutManager()
-        if lm is not None and self.view.loaded:
-            lm.sliceWidget("Red").sliceLogic().GetSliceCompositeNode().SetForegroundOpacity(value)
+        self.c.optical_changed()
 
     # -- registration ----------------------------------------------------------------------
+    def _on_kind(self, kind: str) -> None:
+        self.refresh_table(save=True)
+
+    def _on_place(self) -> None:
+        self.c.set_tool("landmark" if self.place_button.checked else "navigate")
+
+    def set_placing(self, on: bool) -> None:
+        self.place_button.checked = on
+        self._update_hint()
+
+    def _update_hint(self) -> None:
+        if not self.view.loaded:
+            self.step_hint.text = _("Associate an optical image to register it.")
+            return
+        waiting = self.view.waiting_for()
+        if not self.place_button.checked:
+            self.step_hint.text = _(
+                "Press L (or the button above), then click a spot on the MSI and the same spot "
+                "on the optical image. Drag points to refine them."
+            )
+        elif waiting == "Yellow":
+            self.step_hint.text = "➜ " + _("Now click the same spot on the optical image (right).")
+        elif waiting == "Red":
+            self.step_hint.text = "➜ " + _("Now click the same spot on the MSI (left).")
+        else:
+            self.step_hint.text = "➜ " + _(
+                "Click a recognisable spot on the MSI (left) or the optical image (right)."
+            )
+
     def _observe_points(self) -> None:
         for node, tag in self._observed:
             node.RemoveObserver(tag)
         self._observed = []
-        self.place_msi.setCurrentNode(self.view.msi_points if self.logic else None)
-        self.place_optical.setCurrentNode(self.view.optical_points if self.logic else None)
         if self.logic is None:
             return
         for node in (self.view.msi_points, self.view.optical_points):
@@ -534,27 +626,35 @@ class OpticalPanel:
                 slicer.vtkMRMLMarkupsNode.PointModifiedEvent,
                 slicer.vtkMRMLMarkupsNode.PointAddedEvent,
                 slicer.vtkMRMLMarkupsNode.PointRemovedEvent,
+                slicer.vtkMRMLMarkupsNode.PointEndInteractionEvent,
             ):
                 self._observed.append((node, node.AddObserver(event, self._on_points)))
 
     def _on_points(self, caller=None, event=None) -> None:
-        qt.QTimer.singleShot(0, self.refresh_table)  # coalesce bursts of events
+        if self._refreshing:
+            return
+        self._refreshing = True
+        qt.QTimer.singleShot(0, lambda: self.refresh_table(save=True))  # coalesce bursts
 
-    def refresh_table(self) -> None:
-        """Show the landmark pairs, and the residuals of a fit when there are enough."""
+    def refresh_table(self, save: bool = False) -> None:
+        """Show the landmark pairs and the residuals of a fit; refit the transform."""
+        self._refreshing = False
         self.table.setRowCount(0)
         self.rmse.text = ""
+        self._update_hint()
         if self.logic is None or not self.view.loaded or self.view.msi_points is None:
-            self.save_reg_button.enabled = False
             return
-        kind = self.kind_combo.currentData
+        kind = self.kind.value or "affine"
         landmarks = self.view.landmark_set(kind)
         residuals = {}
         fitted = None
+        n_complete = len(landmarks.pairs()[0])
         try:
             _lm, fitted = self.view.fit(kind)
-        except ValueError as exc:
-            self.rmse.text = str(exc).capitalize() + "."
+        except ValueError:
+            need = {"rigid": 2, "similarity": 2, "affine": 3}[kind]
+            if landmarks.landmarks:
+                self.rmse.text = _("{n} of {need} pairs needed").format(n=n_complete, need=need)
         complete = [
             i
             for i, lm in enumerate(landmarks.landmarks)
@@ -562,8 +662,14 @@ class OpticalPanel:
         ]
         if fitted is not None:
             residuals = dict(zip(complete, fitted.residuals_um, strict=True))
-            self.rmse.text = _("RMS error: {rmse:.2f} µm over {n} pairs").format(
-                rmse=fitted.rmse_um, n=len(complete)
+            color = (
+                "#2E9E5B"
+                if fitted.rmse_um <= 2 * max(self.logic.image.mpp or (100, 100))
+                else "#C77700"
+            )
+            self.rmse.text = (
+                f"<span style='color:{color}'><b>RMS {fitted.rmse_um:.1f} µm</b></span> · "
+                + _("{n} pairs").format(n=len(complete))
             )
             self.view.update_transform(fitted.transform)
         else:
@@ -573,17 +679,59 @@ class OpticalPanel:
             self.table.insertRow(r)
 
             def fmt(p):
-                return f"{p[0]:.1f}, {p[1]:.1f}" if p is not None else "—"
+                return f"{p[1]:.1f}, {p[0]:.1f}" if p is not None else "…"
 
-            err = f"{residuals[i]:.2f}" if i in residuals else ""
+            err = f"{residuals[i]:.1f} µm" if i in residuals else ""
             for c, text in enumerate((str(i + 1), fmt(lm.msi), fmt(lm.optical), err)):
-                self.table.setItem(r, c, qt.QTableWidgetItem(text))
-        self.save_reg_button.enabled = fitted is not None
-        self.reset_reg_button.enabled = self.logic.image.transform is not None or bool(
+                item = qt.QTableWidgetItem(text)
+                if (
+                    c == 3
+                    and i in residuals
+                    and fitted is not None
+                    and residuals[i] > 2 * fitted.rmse_um
+                ):
+                    item.setForeground(qt.QBrush(qt.QColor("#D64545")))
+                self.table.setItem(r, c, item)
+        self.reset_button.enabled = self.logic.image.transform is not None or bool(
             landmarks.landmarks
         )
+        if save:
+            self.c.set_save_state("pending")
+            self._save_timer.start()
 
-    def _on_remove_pair(self) -> None:
+    def save(self) -> None:
+        """Store the landmarks, and the transform when it could be fitted."""
+        from ImzDeskLib.registration import save_landmarks
+
+        image = self.logic.image if self.logic else None
+        if image is None or not self.view.loaded:
+            return
+        kind = self.kind.value or "affine"
+        try:
+            landmarks = self.view.landmark_set(kind)
+            try:
+                _lm, result = self.view.fit(kind)
+            except ValueError:
+                result = None
+            save_landmarks(image, landmarks if landmarks.landmarks else None)
+            if result is not None:
+                image.save_transform(result.transform)
+            self.view.stored_kind = kind
+        except Exception as exc:
+            log.exception("saving the registration failed")
+            self.c.set_save_state("error", str(exc))
+            return
+        self._describe()
+        self.c.entry_changed()
+        self.c.set_save_state("saved")
+
+    def flush(self) -> None:
+        """Save now if a save is pending."""
+        if self._save_timer.isActive():
+            self._save_timer.stop()
+            self.save()
+
+    def remove_selected_pair(self) -> None:
         rows = sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True)
         for r in rows:
             self.view.remove_pair(r)
@@ -592,19 +740,6 @@ class OpticalPanel:
         if slicer.util.confirmOkCancelDisplay(_("Remove every landmark point?")):
             self.view.clear_points()
 
-    def _on_save(self) -> None:
-        from ImzDeskLib.registration import save_landmarks
-
-        with slicer.util.tryWithErrorDisplay(_("Could not save the registration.")):
-            landmarks, result = self.view.fit(self.kind_combo.currentData)
-            image = self.logic.image
-            image.save_transform(result.transform)
-            save_landmarks(image, landmarks)
-            self._describe()
-            slicer.util.showStatusMessage(
-                _("Registration saved (RMS error {rmse:.2f} µm).").format(rmse=result.rmse_um), 4000
-            )
-
     def _on_reset(self) -> None:
         from ImzDeskLib.registration import save_landmarks
 
@@ -612,10 +747,13 @@ class OpticalPanel:
             _("Delete the stored registration and landmarks of this image?")
         ):
             return
+        self._save_timer.stop()
         image = self.logic.image
+        self._refreshing = True  # no autosave while clearing
+        self.view.clear_points()
         image.save_transform(None)
         save_landmarks(image, None)
-        self.view.clear_points()
         self.view.update_transform()
         self._describe()
-        self.refresh_table()
+        self.refresh_table(save=False)
+        self.c.entry_changed()

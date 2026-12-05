@@ -1,0 +1,320 @@
+"""Inspector page "Labels": classes and the painting tools' options.
+
+The Segment Editor does the painting; its own tool bar, undo buttons and
+pickers are hidden because the imzDesk tool bar and shortcuts replace them.
+Labels are saved automatically shortly after every change.
+"""
+
+from __future__ import annotations
+
+import qt
+from slicer.i18n import tr as _
+
+import slicer
+
+from .common import ask_text
+from .inspector import Page
+from .style import flat_button, hint, muted, section
+
+TOOL_EFFECTS = {"brush": "Paint", "eraser": "Erase", "wand": "Magic wand"}
+EFFECTS = ["Paint", "Erase", "Magic wand", "Islands", "Smoothing", "Scissors"]
+PALETTE = [
+    "#D62728",
+    "#2CA02C",
+    "#1F77B4",
+    "#FF7F0E",
+    "#9467BD",
+    "#8C564B",
+    "#E377C2",
+    "#17BECF",
+    "#BCBD22",
+    "#7F7F7F",
+]
+
+
+class LabelsPage(Page):
+    """Classes (segments) of the open image and the options of the active tool."""
+
+    def __init__(self, controller) -> None:
+        Page.__init__(self, "labels", _("Labels"), "brush", _("Labels (classes and painting)"))
+        self.c = controller
+        b = self.body
+
+        self.add_button = flat_button("plus", _("Add a class"))
+        self.remove_button = flat_button("minus", _("Remove the selected class from this image"))
+        b.addWidget(section(_("Classes"), self.add_button, self.remove_button))
+        self.editor = slicer.qMRMLSegmentEditorWidget()
+        self.editor.setMRMLScene(slicer.mrmlScene)
+        self.editor.setSegmentationNodeSelectorVisible(False)
+        self.editor.setSourceVolumeNodeSelectorVisible(False)
+        self.editor.setSwitchToSegmentationsButtonVisible(False)
+        self.editor.setShow3DButtonVisible(False)
+        self.editor.unorderedEffectsVisible = False
+        self.editor.setEffectNameOrder(EFFECTS)
+        self.editor.jumpToSelectedSegmentEnabled = False
+        self.editor.setMaximumNumberOfUndoStates(30)
+        for name in (
+            "EffectsGroupBox",
+            "UndoRedoGroupBox",
+            "AddSegmentButton",
+            "RemoveSegmentButton",
+            "SliceRotateWarningButton",
+            "SpecifyGeometryButton",
+            "MaskingGroupBox",
+        ):
+            w = self.editor.findChild("QWidget", name)
+            if w is not None:
+                w.visible = False
+                w.setMaximumHeight(0) if name in ("EffectsGroupBox", "UndoRedoGroupBox") else None
+        table = self.editor.findChild("qMRMLSegmentsTableView", "SegmentsTableView")
+        if table is not None:
+            for prop in ("statusColumnVisible", "layerColumnVisible", "opacityColumnVisible"):
+                try:
+                    setattr(table, prop, False)
+                except AttributeError:
+                    pass
+            filt = table.findChild("QWidget", "FilterBar")
+            if filt is not None:
+                filt.visible = False
+            try:
+                table.headerVisible = False
+            except AttributeError:
+                view = table.findChild("QTableView")
+                if view is not None:
+                    view.horizontalHeader().hide()
+        self.table = table
+        self._flatten_editor_layout()
+        help_browser = self.editor.findChild("QWidget", "EffectHelpBrowser")
+        if help_browser is not None:
+            help_browser.visible = False
+        # brush options are ours (size slider, overwrite); only the wand keeps its own
+        self.options_box = self.editor.findChild("QWidget", "OptionsGroupBox")
+        self.masking_box = self.editor.findChild("QWidget", "MaskingGroupBox")
+        self._shown_options = False
+        if table is not None:
+            table.toolTip = _(
+                "Double-click a name to rename the class, or its colour to change it. "
+                "Keys 1–9 pick a class."
+            )
+        self.editor.enabled = False
+        b.addWidget(self.editor)
+
+        b.addSpacing(10)
+        b.addWidget(section(_("Painting")))
+        self.overwrite_check = qt.QCheckBox(_("Paint over other classes (O)"))
+        self.overwrite_check.checked = True
+        b.addWidget(self.overwrite_check)
+        size_row = qt.QHBoxLayout()
+        size_row.addWidget(qt.QLabel(_("Brush")))
+        self.brush_slider = qt.QSlider(qt.Qt.Horizontal)
+        self.brush_slider.setRange(1, 60)
+        self.brush_slider.value = 3
+        self.brush_value = qt.QLabel("3 px")
+        self.brush_value.setMinimumWidth(44)
+        size_row.addWidget(self.brush_slider, 1)
+        size_row.addWidget(self.brush_value)
+        b.addLayout(size_row)
+        self.tool_hint = hint("")
+        b.addWidget(self.tool_hint)
+        self.state_label = muted("")
+        b.addWidget(self.state_label)
+        self.finish()
+
+        self.add_button.connect("clicked()", self._on_add)
+        self.remove_button.connect("clicked()", self._on_remove)
+        self.overwrite_check.connect("toggled(bool)", self._apply_overwrite)
+        self.brush_slider.connect("valueChanged(int)", self._on_brush)
+
+    # -- editor wiring -----------------------------------------------------------------------
+    def ensure_editor_node(self) -> None:
+        """Give the editor its own parameter node (recreated after a scene close)."""
+        node = slicer.mrmlScene.GetSingletonNode("ImzDesk", "vtkMRMLSegmentEditorNode")
+        if node is None:
+            node = slicer.vtkMRMLSegmentEditorNode()
+            node.SetSingletonTag("ImzDesk")
+            slicer.mrmlScene.AddNode(node)
+        if self.editor.mrmlSegmentEditorNode() is not node:
+            self.editor.setMRMLSegmentEditorNode(node)
+        self._apply_overwrite(self.overwrite_check.checked)
+
+    def attach(self, segmentation_node, volume_node) -> None:
+        """Edit ``segmentation_node`` on the geometry of ``volume_node``."""
+        self.ensure_editor_node()
+        self.editor.setSegmentationNode(segmentation_node)
+        self.editor.setSourceVolumeNode(volume_node)
+        self.editor.enabled = segmentation_node is not None
+        seg = segmentation_node.GetSegmentation() if segmentation_node else None
+        self.fit_table()
+        if seg is not None and seg.GetNumberOfSegments() and not self.editor.currentSegmentID():
+            self.editor.setCurrentSegmentID(seg.GetNthSegmentID(0))
+
+    def _hide_editor_parts(self) -> None:
+        """Only the wand keeps the editor's own options; masking is the overwrite box below."""
+        if self.options_box is not None:
+            self.options_box.visible = self._shown_options
+        if self.masking_box is not None:
+            self.masking_box.visible = False
+
+    def _flatten_editor_layout(self) -> None:
+        """Drop the editor's indent, margins and trailing stretch, so it lines up with the page."""
+        root = self.editor.layout()
+        if root is None:
+            return
+        root.setContentsMargins(0, 0, 0, 0)
+
+        def walk(layout) -> None:
+            for i in range(layout.count()):
+                item = layout.itemAt(i)
+                spacer = item.spacerItem()
+                if spacer is not None:
+                    spacer.changeSize(0, 0, qt.QSizePolicy.Fixed, qt.QSizePolicy.Fixed)
+                elif item.layout() is not None:
+                    walk(item.layout())
+            layout.invalidate()
+
+        walk(root)
+
+    def fit_table(self) -> None:
+        """Size the class list to its rows, now and once the view has updated them."""
+        self._fit_table()
+        qt.QTimer.singleShot(0, self._fit_table)
+
+    def _fit_table(self) -> None:
+        if self.table is None:
+            return
+        node = self.c.logic.segmentation_node if self.c.logic else None
+        n = node.GetSegmentation().GetNumberOfSegments() if node is not None else 0
+        view = self.table.findChild("QTableView")
+        if view is not None and view.model() is not None and view.model().rowCount() > 0:
+            rows = sum(view.rowHeight(i) for i in range(view.model().rowCount()))
+            rows = max(rows, view.rowHeight(0) * max(1, n))
+        else:
+            rows = 24 * max(1, n)
+        height = rows + 2 * (view.frameWidth if view is not None else 1)
+        if view is not None:
+            view.setVerticalScrollBarPolicy(qt.Qt.ScrollBarAlwaysOff)
+            view.setMinimumHeight(0)
+            view.setFixedHeight(height)
+        self.table.setFixedHeight(height)
+        frame = self.table.parent()
+        if frame is not None and frame.className() == "ctkExpandableWidget":
+            grip = frame.findChild("ctkSizeGrip")
+            if grip is not None:
+                grip.visible = False
+            m = frame.layout().contentsMargins() if frame.layout() is not None else None
+            frame.setFixedHeight(height + (m.top() + m.bottom() if m is not None else 0))
+
+    def set_tool(self, tool: str) -> None:
+        """Activate the Segment Editor effect for ``tool`` (or none)."""
+        effect = TOOL_EFFECTS.get(tool)
+        if effect is None:
+            self.editor.setActiveEffect(None)
+            self._shown_options = False
+            self._hide_editor_parts()
+            self.tool_hint.text = _("Pick Brush (B), Eraser (E) or Wand (W) in the tool bar.")
+            return
+        self.ensure_editor_node()
+        self.editor.setActiveEffectByName(effect)
+        self._shown_options = tool == "wand"
+        self._hide_editor_parts()
+        qt.QTimer.singleShot(0, self._hide_editor_parts)  # the editor re-shows them later
+        e = self.editor.activeEffect()
+        if e is not None and effect in ("Paint", "Erase"):
+            e.setParameter("BrushSphere", 0)
+            e.setParameter("BrushPixelMode", 1)
+            self._on_brush(self.brush_slider.value)
+        self.tool_hint.text = {
+            "brush": _("Drag over the image to paint the selected class. [ and ] change the size."),
+            "eraser": _("Drag over the image to clear labels. [ and ] change the size."),
+            "wand": _(
+                "Click a pixel to add similar pixels to the selected class; "
+                "Shift-click removes them."
+            ),
+        }[tool]
+        for w in (self.brush_slider, self.brush_value):
+            w.enabled = tool in ("brush", "eraser")
+
+    def _on_brush(self, value: int) -> None:
+        self.brush_value.text = f"{value} px"
+        e = self.editor.activeEffect()
+        logic = self.c.logic
+        if e is None or e.name not in ("Paint", "Erase") or logic is None or logic.image is None:
+            return
+        sx, sy = logic.spacing_mm(logic.image.mpp)
+        e.setParameter("BrushDiameterIsRelative", 0)
+        e.setParameter("BrushAbsoluteDiameter", float(value * min(sx, sy)))
+
+    def undo(self) -> None:
+        """Undo the last label edit (the editor's own, hidden, button does it reliably)."""
+        self._click("UndoButton")
+
+    def redo(self) -> None:
+        self._click("RedoButton")
+
+    def _click(self, name: str) -> None:
+        button = self.editor.findChild("QAbstractButton", name)
+        if button is not None and button.enabled:
+            button.click()
+
+    def change_brush(self, delta: int) -> None:
+        self.brush_slider.value = max(1, min(60, self.brush_slider.value + delta))
+
+    def toggle_overwrite(self) -> None:
+        self.overwrite_check.checked = not self.overwrite_check.checked
+
+    def _apply_overwrite(self, on: bool) -> None:
+        node = self.editor.mrmlSegmentEditorNode()
+        if node is None:
+            return
+        node.SetOverwriteMode(
+            slicer.vtkMRMLSegmentEditorNode.OverwriteAllSegments
+            if on
+            else slicer.vtkMRMLSegmentEditorNode.OverwriteNone
+        )
+
+    def select_class(self, index: int) -> None:
+        """Select the ``index``-th class (0-based)."""
+        node = self.c.logic.segmentation_node if self.c.logic else None
+        if node is None:
+            return
+        seg = node.GetSegmentation()
+        if 0 <= index < seg.GetNumberOfSegments():
+            self.editor.setCurrentSegmentID(seg.GetNthSegmentID(index))
+            name = seg.GetNthSegment(index).GetName()
+            slicer.util.showStatusMessage(_("Class: {name}").format(name=name), 1500)
+
+    # -- classes -----------------------------------------------------------------------------
+    def _on_add(self) -> None:
+        node = self.c.logic.segmentation_node if self.c.logic else None
+        if node is None:
+            return
+        name = ask_text(_("New class"), _("Name:"), "")
+        if not name or not name.strip():
+            return
+        seg = node.GetSegmentation()
+        used = {seg.GetNthSegment(i).GetName() for i in range(seg.GetNumberOfSegments())}
+        if name.strip() in used:
+            slicer.util.errorDisplay(_("A class with this name exists already."))
+            return
+        from ImzDesk import hex_to_rgb
+
+        color = PALETTE[seg.GetNumberOfSegments() % len(PALETTE)]
+        sid = seg.AddEmptySegment("", name.strip(), hex_to_rgb(color))
+        self.editor.setCurrentSegmentID(sid)
+        self.fit_table()
+        self.c.labels_modified()
+
+    def _on_remove(self) -> None:
+        node = self.c.logic.segmentation_node if self.c.logic else None
+        sid = self.editor.currentSegmentID()
+        if node is None or not sid:
+            return
+        seg = node.GetSegmentation()
+        name = seg.GetSegment(sid).GetName()
+        if not slicer.util.confirmOkCancelDisplay(
+            _("Remove the class {name} and its labels from this image?").format(name=name)
+        ):
+            return
+        seg.RemoveSegment(sid)
+        self.fit_table()
+        self.c.labels_modified()

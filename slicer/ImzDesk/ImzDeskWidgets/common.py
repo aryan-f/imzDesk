@@ -64,13 +64,6 @@ def colormap_lut(name: str, n: int = 256) -> np.ndarray | None:
     return out
 
 
-def png_icon(data: bytes) -> qt.QIcon:
-    """A Qt icon from PNG bytes."""
-    pixmap = qt.QPixmap()
-    pixmap.loadFromData(qt.QByteArray(data), "PNG")
-    return qt.QIcon(pixmap)
-
-
 _deferred: deque = deque()
 _installed = False
 
@@ -140,6 +133,18 @@ class JobMonitor(qt.QObject):
         self.timer = qt.QTimer()
         self.timer.setInterval(10)
         self.timer.connect("timeout()", self._tick)
+        self.listeners: list = []
+
+    def pending(self) -> list:
+        """Jobs that have not finished yet."""
+        return [job for job, _d, _p in self.jobs if not job.done]
+
+    def _notify(self) -> None:
+        for fn in self.listeners:
+            try:
+                fn(self.pending())
+            except Exception:
+                log.exception("job listener failed")
 
     def submit(self, label: str, fn, on_done=None, on_progress=None):
         """Start ``fn(job)`` in a worker; ``on_done(job)`` runs on the main thread."""
@@ -147,6 +152,7 @@ class JobMonitor(qt.QObject):
         self.jobs.append((job, on_done, on_progress))
         if not self.timer.isActive():
             self.timer.start()
+        self._notify()
         return job
 
     def _tick(self) -> None:
@@ -165,6 +171,9 @@ class JobMonitor(qt.QObject):
                     on_progress(job)
                 pending.append((job, on_done, on_progress))
         self.jobs = pending
+        self._ticks = getattr(self, "_ticks", 0) + 1
+        if not self.jobs or self._ticks % 10 == 0:
+            self._notify()
         if not self.jobs:
             self.timer.stop()
 

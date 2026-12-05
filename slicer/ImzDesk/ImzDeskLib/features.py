@@ -1,25 +1,20 @@
-"""Cached per-image features: binned spectra, ion images, false RGB and thumbnails."""
+"""Cached per-image features: binned spectra, ion images and false RGB."""
 
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import logging
 
 import numpy as np
-from PIL import Image as PILImage
-from pydantic import BaseModel, ConfigDict, Field
 
 from imzdesk import Image
 from imzdesk.sidecar import atomic_write
 
-from .cache import ImageCache, tic_values
-from .processing import RgbParams, apply_lut, normalize_rows, reduce_to_rgb
+from .cache import ImageCache
+from .processing import RgbParams, normalize_rows, reduce_to_rgb
 
 log = logging.getLogger(__name__)
-
-THUMB_SIDE = 96
 
 
 def _digest(obj: object) -> str:
@@ -113,77 +108,3 @@ def false_rgb(image: Image, cache: ImageCache, params: RgbParams, progress=None)
         return out
 
     return cache.array(f"rgb-{key}", compute)
-
-
-class ThumbnailSpec(BaseModel):
-    """How workspace thumbnails are rendered (stored in the workspace settings).
-
-    Attributes
-    ----------
-    mode : {"tic", "rgb"}
-        TIC heatmap or false RGB.
-    cmap : str
-        Colormap of TIC thumbnails.
-    rgb : RgbParams or None
-        A copy of the false-RGB preset (presets themselves are per user).
-    name : str
-        Display name, e.g. the preset's.
-    """
-
-    model_config = ConfigDict(extra="ignore")
-
-    mode: str = Field(default="tic", pattern="^(tic|rgb)$")
-    cmap: str = "Inferno"
-    rgb: RgbParams | None = None
-    name: str = "TIC"
-
-
-def thumbnail(
-    image: Image,
-    cache: ImageCache,
-    spec: ThumbnailSpec,
-    lut: np.ndarray | None = None,
-    side: int = THUMB_SIDE,
-) -> bytes:
-    """PNG thumbnail of an image (cropped, with square physical pixels), cached.
-
-    Parameters
-    ----------
-    lut : ndarray of shape (n, 3), optional
-        Colours of the TIC colormap; greys when omitted.
-    """
-    rgb_mode = spec.mode == "rgb" and spec.rgb is not None
-    key = _digest(
-        {
-            "spec": spec.model_dump(mode="json") if rgb_mode else ["tic", spec.cmap],
-            "crop": _crop_key(image),
-            "side": side,
-        }
-    )
-    path = cache.path(f"thumb-{key}", "png")
-    if path.exists():
-        return path.read_bytes()
-    if rgb_mode:
-        rgb = false_rgb(image, cache, spec.rgb)
-    else:
-        tic = image.raster(tic_values(image, cache))
-        tic[~image.crop_mask] = np.nan
-        rgb = apply_lut(tic, lut if lut is not None else np.linspace([0, 0, 0], [1, 1, 1], 256))
-    crop = image.crop
-    if crop is not None:
-        rgb = rgb[crop.slices]
-    h, w = rgb.shape[:2]
-    ym, xm = image.mpp or (1.0, 1.0)
-    scale = side / max(h * ym, w * xm)
-    size = (max(1, round(w * xm * scale)), max(1, round(h * ym * scale)))
-    pil = PILImage.fromarray(np.ascontiguousarray(rgb), "RGB").resize(
-        size, PILImage.Resampling.NEAREST
-    )
-    buf = io.BytesIO()
-    pil.save(buf, "PNG", optimize=True)
-    data = buf.getvalue()
-    try:
-        atomic_write(path, lambda tmp: tmp.write_bytes(data))
-    except OSError as exc:
-        log.warning("could not cache thumbnail of %s: %s", image.name, exc)
-    return data

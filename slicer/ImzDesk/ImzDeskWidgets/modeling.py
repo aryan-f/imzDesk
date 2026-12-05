@@ -1,4 +1,8 @@
-"""The Modeling section: PCA-LDA experiments over the workspace's labeled images."""
+"""Modeling: PCA-LDA experiments over the workspace's labeled images.
+
+The experiment is set up in an inspector page; runs and their results fill a
+dashboard in the view area, next to the red view where predictions are shown.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +17,22 @@ from slicer.i18n import tr as _
 import slicer
 
 from .common import ask_text, double_spin, int_spin
+from .icons import icon
+from .inspector import Page
+from .style import (
+    ACCENT,
+    WARNING,
+    Segmented,
+    card,
+    flat_button,
+    form,
+    hint,
+    muted,
+    primary_button,
+    scroll,
+    section,
+    swatch,
+)
 
 log = logging.getLogger(__name__)
 
@@ -27,180 +47,242 @@ def _num(v) -> str:
     return "—" if v is None or not np.isfinite(v) else f"{v:.3f}"
 
 
-class ModelingPanel:
-    """Pick images, classes and validation; run; browse stored runs."""
+def _table(columns, stretch: int = 0) -> qt.QTableWidget:
+    t = qt.QTableWidget(0, len(columns))
+    t.setHorizontalHeaderLabels(columns)
+    hh = t.horizontalHeader()
+    hh.setSectionResizeMode(qt.QHeaderView.ResizeToContents)
+    hh.setSectionResizeMode(stretch, qt.QHeaderView.Stretch)
+    t.verticalHeader().hide()
+    t.editTriggers = qt.QAbstractItemView.NoEditTriggers
+    t.selectionBehavior = qt.QAbstractItemView.SelectRows
+    t.selectionMode = qt.QAbstractItemView.SingleSelection
+    t.showGrid = False
+    t.alternatingRowColors = True
+    t.verticalScrollBarPolicy = qt.Qt.ScrollBarAlwaysOff
+    t.frameShape = qt.QFrame.NoFrame
+    return t
 
-    def __init__(self, layout, widget) -> None:
-        self.widget = widget
-        self.entries = []
-        self.runs = []
-        self.job = None
 
-        lay = qt.QFormLayout()
-        layout.addRow(lay)
-        self.images = qt.QTableWidget(0, 4)
-        self.images.setHorizontalHeaderLabels([_("Use"), _("Test"), _("Image"), _("Subject")])
-        header = self.images.horizontalHeader()
-        header.setSectionResizeMode(qt.QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(NAME, qt.QHeaderView.Stretch)
-        self.images.verticalHeader().hide()
-        self.images.setMinimumHeight(160)
-        self.images.toolTip = _(
-            "Labeled images of the workspace. 'Test' marks the hold-out images."
+def _fit_height(t: qt.QTableWidget) -> None:
+    """Make a table exactly as tall as its rows (it scrolls with the page)."""
+    h = t.horizontalHeader().height + 4
+    for r in range(t.rowCount):
+        h += t.rowHeight(r)
+    t.setFixedHeight(h)
+
+
+class _Bar(qt.QWidget):
+    """A value in [0, 1] drawn as a thin bar with its percentage."""
+
+    def __init__(self, value: float, color: str = ACCENT) -> None:
+        qt.QWidget.__init__(self)
+        self.value = value
+        self.color = color
+        self.setMinimumWidth(96)
+        self.setMinimumHeight(18)
+
+    def paintEvent(self, event):
+        p = qt.QPainter(self)
+        p.setRenderHint(qt.QPainter.Antialiasing)
+        w, h = self.width, self.height
+        bar_w = max(w - 52, 10)
+        y = h / 2 - 3
+        p.setPen(qt.Qt.NoPen)
+        p.setBrush(qt.QBrush(qt.QColor(128, 128, 128, 50)))
+        p.drawRoundedRect(qt.QRectF(0, y, bar_w, 6), 3, 3)
+        if np.isfinite(self.value):
+            p.setBrush(qt.QBrush(qt.QColor(self.color)))
+            p.drawRoundedRect(qt.QRectF(0, y, bar_w * max(0.0, min(1.0, self.value)), 6), 3, 3)
+        p.setPen(self.palette.color(qt.QPalette.Text))
+        p.drawText(
+            qt.QRectF(bar_w + 6, 0, 48, h), qt.Qt.AlignVCenter | qt.Qt.AlignLeft, _pct(self.value)
         )
-        lay.addRow(_("Images:"), self.images)
-        sel_row = qt.QHBoxLayout()
-        all_button = qt.QPushButton(_("All"))
-        none_button = qt.QPushButton(_("None"))
-        refresh = qt.QPushButton(_("Refresh"))
-        for b in (all_button, none_button, refresh):
-            sel_row.addWidget(b)
-        sel_row.addStretch(1)
-        lay.addRow("", sel_row)
+        p.end()
 
+
+class _Cards(qt.QWidget):
+    """Key figures in a grid that wraps on narrow screens."""
+
+    def __init__(self) -> None:
+        qt.QWidget.__init__(self)
+        self.grid = qt.QGridLayout(self)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setSpacing(10)
+        self.frames = []
+        self.columns = 0
+
+    def add(self, frame) -> None:
+        self.frames.append(frame)
+        self._layout(len(self.frames))
+
+    def _layout(self, columns: int) -> None:
+        if columns == self.columns:
+            return
+        self.columns = columns
+        for f in self.frames:
+            self.grid.removeWidget(f)
+        for i, f in enumerate(self.frames):
+            self.grid.addWidget(f, i // columns, i % columns)
+        for c in range(len(self.frames)):
+            self.grid.setColumnStretch(c, 1 if c < columns else 0)
+
+    def resizeEvent(self, event):
+        n = len(self.frames)
+        if n:
+            self._layout(n if self.width >= 120 * n else (n + 1) // 2)
+
+
+class ModelingSetupPage(Page):
+    """Inspector page "Experiment": images, classes, validation and model settings."""
+
+    def __init__(self, controller) -> None:
+        Page.__init__(
+            self, "experiment", _("New experiment"), "flask-conical", _("Experiment setup")
+        )
+        self.c = controller
+        self.entries = []
+        self.job = None
+        b = self.body
+
+        all_button = flat_button("check", _("Use every image"))
+        none_button = flat_button("x", _("Use no image"))
+        b.addWidget(section(_("Images"), all_button, none_button))
+        self.images = _table([_("Use"), _("Test"), _("Image"), _("Subject")], NAME)
+        self.images.verticalScrollBarPolicy = qt.Qt.ScrollBarAsNeeded
+        self.images.setMinimumHeight(150)
+        self.images.selectionMode = qt.QAbstractItemView.NoSelection
+        b.addWidget(self.images)
+        self.images_hint = hint(
+            _("Labeled images of the workspace. Test marks the hold-out images.")
+        )
+        b.addWidget(self.images_hint)
+
+        b.addWidget(section(_("Classes")))
         self.classes = qt.QListWidget()
-        self.classes.setMaximumHeight(90)
-        lay.addRow(_("Classes:"), self.classes)
+        self.classes.setMaximumHeight(110)
+        self.classes.frameShape = qt.QFrame.NoFrame
+        b.addWidget(self.classes)
 
-        val_row = qt.QHBoxLayout()
-        self.kfold_radio = qt.QRadioButton(_("K-fold, subject-disjoint"))
-        self.holdout_radio = qt.QRadioButton(_("Hold-out (Test column)"))
-        self.kfold_radio.checked = True
+        b.addWidget(section(_("Validation")))
+        self.validation = Segmented(
+            [
+                ("kfold", _("K-fold"), None, _("Subject-disjoint k-fold cross-validation")),
+                (
+                    "holdout",
+                    _("Hold-out"),
+                    None,
+                    _("Train on the other images, test on those ticked Test"),
+                ),
+            ],
+            self._on_validation,
+        )
+        self.validation.set_value("kfold")
+        b.addWidget(self.validation)
+        vf = form()
         self.k_spin = int_spin(2, 100, 5)
-        self.k_spin.prefix = "k = "
-        val_row.addWidget(self.kfold_radio)
-        val_row.addWidget(self.k_spin)
-        val_row.addWidget(self.holdout_radio)
-        lay.addRow(_("Validation:"), val_row)
+        self.k_label = qt.QLabel(_("Folds"))
+        vf.addRow(self.k_label, self.k_spin)
+        b.addLayout(vf)
 
+        b.addWidget(section(_("Features and model")))
+        mf = form()
         self.bin_spin = double_spin(0.001, 100, 1.0, 0.1, 3)
         self.bin_spin.suffix = " Da"
-        lay.addRow(_("Bin width:"), self.bin_spin)
+        mf.addRow(_("Bin width"), self.bin_spin)
         self.norm_combo = qt.QComboBox()
-        for key, label in (("tic", "TIC"), ("rms", "RMS"), ("max", "Max"), ("none", "None")):
+        for key, label in (("tic", "TIC"), ("rms", "RMS"), ("max", "Max"), ("none", _("None"))):
             self.norm_combo.addItem(label, key)
-        lay.addRow(_("Normalisation:"), self.norm_combo)
+        mf.addRow(_("Normalisation"), self.norm_combo)
         self.variance_spin = double_spin(0.01, 1.0, 0.95, 0.01, 2)
         self.variance_spin.toolTip = _("Fraction of variance kept by PCA (1 keeps everything)")
-        lay.addRow(_("PCA variance:"), self.variance_spin)
+        mf.addRow(_("PCA variance"), self.variance_spin)
         self.shots_spin = int_spin(0, 10_000_000, 0, 10)
-        self.shots_spin.specialValueText = _("all pixels")
-        self.shots_spin.toolTip = _("Few-shot training: at most this many pixels per class")
-        lay.addRow(_("Pixels per class:"), self.shots_spin)
-        self.balance_check = qt.QCheckBox(_("Balance classes (subsample to the rarest)"))
-        lay.addRow("", self.balance_check)
-        self.seed_spin = int_spin(0, 2**31 - 1, 0)
-        lay.addRow(_("Seed:"), self.seed_spin)
-
-        run_row = qt.QHBoxLayout()
-        self.run_button = qt.QPushButton(_("Run experiment"))
-        self.cancel_button = qt.QPushButton(_("Cancel"))
-        self.cancel_button.enabled = False
-        run_row.addWidget(self.run_button, 1)
-        run_row.addWidget(self.cancel_button)
-        lay.addRow(run_row)
-        self.progress = qt.QProgressBar()
-        self.progress.visible = False
-        lay.addRow(self.progress)
-
-        runs_box = qt.QGroupBox(_("Runs"))
-        runs_lay = qt.QVBoxLayout(runs_box)
-        self.runs_table = qt.QTableWidget(0, 5)
-        self.runs_table.setHorizontalHeaderLabels(
-            [_("Run"), _("Created"), _("mIoU"), _("Bal. acc."), _("κ")]
+        self.shots_spin.specialValueText = _("all")
+        self.shots_spin.toolTip = _(
+            "Few-shot training: at most this many pixels per class and image"
         )
-        rh = self.runs_table.horizontalHeader()
-        rh.setSectionResizeMode(qt.QHeaderView.ResizeToContents)
-        rh.setSectionResizeMode(0, qt.QHeaderView.Stretch)
-        self.runs_table.verticalHeader().hide()
-        self.runs_table.selectionBehavior = qt.QAbstractItemView.SelectRows
-        self.runs_table.selectionMode = qt.QAbstractItemView.SingleSelection
-        self.runs_table.editTriggers = qt.QAbstractItemView.NoEditTriggers
-        self.runs_table.setMinimumHeight(120)
-        runs_lay.addWidget(self.runs_table)
-        run_buttons = qt.QHBoxLayout()
-        self.rename_button = qt.QPushButton(_("Rename…"))
-        self.notes_button = qt.QPushButton(_("Notes…"))
-        self.delete_button = qt.QPushButton(_("Delete"))
-        self.load_spec_button = qt.QPushButton(_("Reuse settings"))
-        self.load_spec_button.toolTip = _("Fill the form with this run's settings")
-        for b in (self.rename_button, self.notes_button, self.load_spec_button, self.delete_button):
-            run_buttons.addWidget(b)
-        runs_lay.addLayout(run_buttons)
-        pred_row = qt.QHBoxLayout()
-        self.prediction_combo = qt.QComboBox()
-        self.prediction_combo.toolTip = _("Evaluated images of the selected run")
-        self.show_prediction_button = qt.QPushButton(_("Show prediction"))
-        self.hide_prediction_button = qt.QPushButton(_("Hide"))
-        pred_row.addWidget(self.prediction_combo, 1)
-        pred_row.addWidget(self.show_prediction_button)
-        pred_row.addWidget(self.hide_prediction_button)
-        runs_lay.addLayout(pred_row)
-        self.details = qt.QTextBrowser()
-        self.details.setMinimumHeight(220)
-        runs_lay.addWidget(self.details)
-        lay.addRow(runs_box)
+        mf.addRow(_("Pixels per class"), self.shots_spin)
+        self.balance_check = qt.QCheckBox(_("Balance classes"))
+        self.balance_check.toolTip = _("Subsample every class to the size of the rarest")
+        mf.addRow("", self.balance_check)
+        self.seed_spin = int_spin(0, 2**31 - 1, 0)
+        mf.addRow(_("Seed"), self.seed_spin)
+        b.addLayout(mf)
+
+        b.addSpacing(8)
+        self.run_button = primary_button(_("Run experiment"), "play")
+        b.addWidget(self.run_button)
+        prow = qt.QHBoxLayout()
+        self.progress = qt.QProgressBar()
+        self.progress.textVisible = False
+        self.progress.setMaximumHeight(6)
+        self.cancel_button = flat_button("square-stop", _("Cancel the experiment"))
+        prow.addWidget(self.progress, 1)
+        prow.addWidget(self.cancel_button)
+        self.progress_label = muted("")
+        b.addLayout(prow)
+        b.addWidget(self.progress_label)
+        self._set_running(False)
+        self.finish()
 
         all_button.connect("clicked()", lambda: self._check_all(True))
         none_button.connect("clicked()", lambda: self._check_all(False))
-        refresh.connect("clicked()", self.refresh)
         self.run_button.connect("clicked()", self._on_run)
         self.cancel_button.connect("clicked()", self._on_cancel)
-        self.runs_table.connect("itemSelectionChanged()", self._on_run_selected)
-        self.rename_button.connect("clicked()", self._on_rename)
-        self.notes_button.connect("clicked()", self._on_notes)
-        self.delete_button.connect("clicked()", self._on_delete)
-        self.load_spec_button.connect("clicked()", self._on_reuse)
-        self.show_prediction_button.connect("clicked()", self._on_show_prediction)
-        self.hide_prediction_button.connect("clicked()", self._on_hide_prediction)
-        self._on_run_selected()
+        self._on_validation("kfold")
 
     @property
     def logic(self):
-        return self.widget.logic
+        return self.c.logic
 
-    # -- inputs ----------------------------------------------------------------------------
+    # -- inputs ------------------------------------------------------------------------------
     def refresh(self) -> None:
-        """Reload images, classes and runs from the workspace."""
+        """Reload images and classes from the workspace."""
         ws = self.logic.workspace if self.logic else None
         checked = {e.id for e, use in self._rows() if use}
+        tested = {e.id for e, t in self._tests() if t}
         self.images.setRowCount(0)
         self.classes.clear()
         self.entries = []
         if ws is None:
-            self._fill_runs()
             return
         from imzdesk import ImageMetadata
         from imzdesk.sidecar import SidecarPaths, load_yaml
 
-        entries = [e for e in self.widget.entries if e.has_sidecar("labels.npy")]
+        entries = [e for e in self.c.entries if e.has_sidecar("labels.npy")]
         self.entries = entries
         for e in entries:
             meta = load_yaml(ImageMetadata, SidecarPaths(e.path).metadata)
             r = self.images.rowCount
             self.images.insertRow(r)
-            for col, state in ((USE, not checked or e.id in checked), (TEST, False)):
+            for col, state in ((USE, not checked or e.id in checked), (TEST, e.id in tested)):
                 item = qt.QTableWidgetItem()
                 item.setFlags(qt.Qt.ItemIsUserCheckable | qt.Qt.ItemIsEnabled)
                 item.setCheckState(qt.Qt.Checked if state else qt.Qt.Unchecked)
                 self.images.setItem(r, col, item)
             name = qt.QTableWidgetItem(e.id)
             name.setFlags(qt.Qt.ItemIsEnabled)
+            name.setToolTip(e.id)
             self.images.setItem(r, NAME, name)
             subject = qt.QTableWidgetItem(meta.subject_id or "—")
             subject.setFlags(qt.Qt.ItemIsEnabled)
             subject.setToolTip(_("Images without a Subject ID count as their own subject"))
             self.images.setItem(r, SUBJECT, subject)
+        self.images_hint.text = (
+            _("{n} labeled images. Test marks the hold-out images.").format(n=len(entries))
+            if entries
+            else _("No labeled images yet: paint some labels first.")
+        )
         for c in ws.settings.classes:
-            item = qt.QListWidgetItem(f"{c.name} ({c.id})")
+            item = qt.QListWidgetItem(swatch(c.color), c.name)
             item.setData(qt.Qt.UserRole, c.id)
             item.setFlags(qt.Qt.ItemIsUserCheckable | qt.Qt.ItemIsEnabled)
             item.setCheckState(qt.Qt.Checked)
-            pixmap = qt.QPixmap(12, 12)
-            pixmap.fill(qt.QColor(c.color))
-            item.setIcon(qt.QIcon(pixmap))
             self.classes.addItem(item)
-        self._fill_runs()
+        row = self.classes.sizeHintForRow(0) if self.classes.count else 22
+        self.classes.setFixedHeight(row * min(8, max(1, self.classes.count)) + 6)
+        self.run_button.enabled = bool(entries) and self.job is None
 
     def _rows(self):
         for r, e in enumerate(self.entries):
@@ -208,9 +290,21 @@ class ModelingPanel:
             if item is not None:
                 yield e, item.checkState() == qt.Qt.Checked
 
+    def _tests(self):
+        for r, e in enumerate(self.entries):
+            item = self.images.item(r, TEST)
+            if item is not None:
+                yield e, item.checkState() == qt.Qt.Checked
+
     def _check_all(self, on: bool) -> None:
         for r in range(self.images.rowCount):
             self.images.item(r, USE).setCheckState(qt.Qt.Checked if on else qt.Qt.Unchecked)
+
+    def _on_validation(self, key: str) -> None:
+        kfold = key == "kfold"
+        self.k_spin.visible = kfold
+        self.k_label.visible = kfold
+        self.images.setColumnHidden(TEST, kfold)
 
     def spec(self):
         """The experiment described by the form."""
@@ -227,11 +321,12 @@ class ModelingPanel:
             for i in range(self.classes.count)
             if self.classes.item(i).checkState() == qt.Qt.Checked
         ]
+        holdout = self.validation.value == "holdout"
         return ExperimentSpec(
             images=images,
-            validation="kfold" if self.kfold_radio.checked else "holdout",
+            validation="holdout" if holdout else "kfold",
             k=self.k_spin.value,
-            test_images=test if self.holdout_radio.checked else [],
+            test_images=test if holdout else [],
             classes=classes,
             bin_width=self.bin_spin.value,
             normalization=self.norm_combo.currentData,
@@ -252,8 +347,8 @@ class ModelingPanel:
             item = self.classes.item(i)
             on = int(item.data(qt.Qt.UserRole)) in spec.classes
             item.setCheckState(qt.Qt.Checked if on else qt.Qt.Unchecked)
-        self.kfold_radio.checked = spec.validation == "kfold"
-        self.holdout_radio.checked = spec.validation == "holdout"
+        self.validation.set_value(spec.validation)
+        self._on_validation(spec.validation)
         self.k_spin.value = spec.k
         self.bin_spin.value = spec.bin_width
         self.norm_combo.setCurrentIndex(self.norm_combo.findData(spec.normalization))
@@ -262,7 +357,13 @@ class ModelingPanel:
         self.balance_check.checked = spec.balance
         self.seed_spin.value = spec.seed
 
-    # -- running ---------------------------------------------------------------------------
+    # -- running -----------------------------------------------------------------------------
+    def _set_running(self, on: bool) -> None:
+        self.run_button.enabled = not on and bool(self.entries)
+        self.progress.visible = on
+        self.cancel_button.visible = on
+        self.progress_label.visible = on
+
     def _on_run(self) -> None:
         from ImzDeskLib.modeling import Experiment, runs_dir
 
@@ -271,27 +372,23 @@ class ModelingPanel:
         except Exception as exc:
             slicer.util.errorDisplay(_("Invalid experiment: {error}").format(error=exc))
             return
-        if self.widget.logic.has_unsaved_labels() and slicer.util.confirmYesNoDisplay(
-            _("The open image has unsaved labels. Save them before running?")
-        ):
-            self.widget.on_save_labels()
+        self.c.flush_saves()
         paths = {e.id: (e.path, e.ibd_path) for e in self.entries}
         experiment = Experiment(spec, paths, runs_dir(self.logic.workspace.root))
 
         def work(job):
             return experiment.run(lambda f, m: job.report(f, m))
 
-        self.run_button.enabled = False
-        self.cancel_button.enabled = True
-        self.progress.visible = True
+        self._set_running(True)
         self.progress.value = 0
-        self.job = self.widget.monitor.submit(
+        self.progress_label.text = _("Starting…")
+        self.job = self.c.monitor.submit(
             _("Experiment"), work, on_done=self._on_done, on_progress=self._on_progress
         )
 
     def _on_progress(self, job) -> None:
         self.progress.value = int(job.fraction * 100)
-        self.progress.format = f"{job.message} (%p%)"
+        self.progress_label.text = f"{job.message} · {int(job.fraction * 100)}%"
 
     def _on_cancel(self) -> None:
         if self.job is not None:
@@ -301,9 +398,7 @@ class ModelingPanel:
         from ImzDeskLib.jobs import Cancelled
 
         self.job = None
-        self.run_button.enabled = True
-        self.cancel_button.enabled = False
-        self.progress.visible = False
+        self._set_running(False)
         try:
             result = job.result()
         except Cancelled:
@@ -313,209 +408,394 @@ class ModelingPanel:
             log.exception("experiment failed")
             slicer.util.errorDisplay(_("The experiment failed: {error}").format(error=exc))
             return
-        self._fill_runs(select=result.id)
+        if not result.name:
+            from ImzDeskLib.modeling import list_runs, runs_dir
 
-    # -- runs ------------------------------------------------------------------------------
-    def _fill_runs(self, select: str | None = None) -> None:
+            n = len(list_runs(runs_dir(self.logic.workspace.root)))
+            result.annotate(name=_("Experiment {n}").format(n=n))
+        self.c.dashboard.refresh(select=result.id)
+
+
+class Dashboard(qt.QWidget):
+    """Stored runs and the results of the selected one."""
+
+    def __init__(self, controller) -> None:
+        qt.QWidget.__init__(self)
+        self.objectName = "Dashboard"
+        self.setAttribute(qt.Qt.WA_StyledBackground, True)
+        self.c = controller
+        self.runs = []
+        self.run = None
+        self.shown_image: str | None = None
+
+        lay = qt.QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        left = qt.QWidget()
+        left.setFixedWidth(200)
+        lv = qt.QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 0, 0)
+        lv.setSpacing(0)
+        head = qt.QWidget()
+        hl = qt.QHBoxLayout(head)
+        hl.setContentsMargins(12, 10, 8, 8)
+        t = qt.QLabel(_("Runs"))
+        t.objectName = "SectionTitle"
+        f = qt.QFont(t.font)
+        f.setBold(True)
+        t.setFont(f)
+        hl.addWidget(t, 1)
+        self.count_label = muted("", wrap=False)
+        hl.addWidget(self.count_label)
+        lv.addWidget(head)
+        self.list = qt.QListWidget()
+        self.list.objectName = "RunList"
+        self.list.setFocusPolicy(qt.Qt.StrongFocus)
+        lv.addWidget(self.list, 1)
+        lay.addWidget(left)
+
+        self.stack = qt.QStackedWidget()
+        self.empty = qt.QWidget()
+        ev = qt.QVBoxLayout(self.empty)
+        ev.addStretch(1)
+        big = qt.QLabel()
+        big.setPixmap(icon("chart-scatter").pixmap(48, 48))
+        big.alignment = qt.Qt.AlignCenter
+        ev.addWidget(big)
+        msg = qt.QLabel(_("No runs yet"))
+        msg.objectName = "DashTitle"
+        msg.alignment = qt.Qt.AlignCenter
+        ev.addWidget(msg)
+        sub = muted(_("Set up an experiment in the panel on the right and press Run."))
+        sub.alignment = qt.Qt.AlignCenter
+        ev.addWidget(sub)
+        ev.addStretch(2)
+        self.stack.addWidget(self.empty)
+
+        content = qt.QWidget()
+        self.body = qt.QVBoxLayout(content)
+        self.body.setContentsMargins(20, 14, 20, 20)
+        self.body.setSpacing(10)
+        title_row = qt.QHBoxLayout()
+        self.title = qt.QLabel()
+        self.title.objectName = "DashTitle"
+        title_row.addWidget(self.title, 1)
+        self.rename_button = flat_button("pencil", _("Rename"))
+        self.notes_button = flat_button("notebook-pen", _("Notes"))
+        self.reuse_button = flat_button("copy", _("Use these settings for a new experiment"))
+        self.delete_button = flat_button("trash-2", _("Delete this run"))
+        for w in (self.rename_button, self.notes_button, self.reuse_button, self.delete_button):
+            title_row.addWidget(w)
+        self.body.addLayout(title_row)
+        self.subtitle = muted("")
+        self.body.addWidget(self.subtitle)
+        self.notes = qt.QLabel()
+        self.notes.wordWrap = True
+        self.body.addWidget(self.notes)
+        self.warnings = qt.QLabel()
+        self.warnings.wordWrap = True
+        self.warnings.styleSheet = f"color: {WARNING};"
+        self.body.addWidget(self.warnings)
+
+        cards = _Cards()
+        self.cards = {}
+        for key, label, tip in (
+            ("miou", _("Mean IoU"), _("Intersection over union, averaged over classes")),
+            ("bal", _("Balanced accuracy"), _("Recall averaged over classes")),
+            ("acc", _("Pixel accuracy"), _("Fraction of pixels classified correctly")),
+            ("dice", _("Mean Dice"), _("Dice coefficient averaged over classes")),
+            ("kappa", _("Cohen's κ"), _("Agreement beyond chance")),
+        ):
+            frame, value = card(label, "—", tip)
+            cards.add(frame)
+            self.cards[key] = value
+        self.body.addWidget(cards)
+
+        self.body.addWidget(section(_("Classes")))
+        self.class_table = _table(
+            [_("Class"), _("Pixels"), "IoU", "Dice", _("Precision"), _("Recall")]
+        )
+        self.body.addWidget(self.class_table)
+
+        cm_row = qt.QHBoxLayout()
+        cm_title = section(_("Confusion matrix"))
+        cm_row.addWidget(cm_title, 1)
+        self.cm_mode = Segmented(
+            [("rows", _("% of truth"), None), ("counts", _("Pixels"), None)],
+            lambda k: self._fill_confusion(),
+        )
+        self.cm_mode.set_value("rows")
+        self.cm_mode.setMaximumWidth(200)
+        cm_row.addWidget(self.cm_mode, 0, qt.Qt.AlignBottom)
+        self.body.addLayout(cm_row)
+        self.cm_note = muted(_("Rows: labeled class; columns: predicted class."))
+        self.body.addWidget(self.cm_note)
+        self.confusion = qt.QTableWidget()
+        self.confusion.editTriggers = qt.QAbstractItemView.NoEditTriggers
+        self.confusion.selectionMode = qt.QAbstractItemView.NoSelection
+        self.confusion.frameShape = qt.QFrame.NoFrame
+        self.confusion.showGrid = False
+        self.confusion.verticalScrollBarPolicy = qt.Qt.ScrollBarAlwaysOff
+        self.body.addWidget(self.confusion)
+
+        img_row = qt.QHBoxLayout()
+        img_row.addWidget(section(_("Images")), 1)
+        self.overlay_mode = Segmented(
+            [
+                ("prediction", _("Prediction"), None),
+                ("labels", _("Labels"), None),
+                ("none", _("Image"), None),
+            ],
+            lambda k: self._show_selected_image(),
+        )
+        self.overlay_mode.set_value("prediction")
+        self.overlay_mode.setMaximumWidth(260)
+        img_row.addWidget(self.overlay_mode, 0, qt.Qt.AlignBottom)
+        self.body.addLayout(img_row)
+        self.body.addWidget(muted(_("Select an image to see it in the view on the right.")))
+        self.image_table = _table([_("Image"), _("Fold"), "IoU", _("Accuracy")])
+        self.body.addWidget(self.image_table)
+
+        self.body.addWidget(section(_("Folds")))
+        self.fold_table = _table(
+            [_("Fold"), _("Tested on"), _("Training pixels"), _("Components"), "IoU"], 1
+        )
+        self.body.addWidget(self.fold_table)
+        self.body.addStretch(1)
+        self.stack.addWidget(scroll(content))
+        lay.addWidget(self.stack, 1)
+
+        self.list.connect("currentRowChanged(int)", self._on_select)
+        self.rename_button.connect("clicked()", self._on_rename)
+        self.notes_button.connect("clicked()", self._on_notes)
+        self.reuse_button.connect("clicked()", self._on_reuse)
+        self.delete_button.connect("clicked()", self._on_delete)
+        self.image_table.connect("itemSelectionChanged()", self._show_selected_image)
+
+    @property
+    def logic(self):
+        return self.c.logic
+
+    # -- runs --------------------------------------------------------------------------------
+    def refresh(self, select: str | None = None) -> None:
         from ImzDeskLib.modeling import list_runs, runs_dir
 
         ws = self.logic.workspace if self.logic else None
+        current = select or (self.run.id if self.run else None)
         self.runs = list_runs(runs_dir(ws.root)) if ws else []
-        current = select or (self._selected().id if self._selected() else None)
-        self.runs_table.setRowCount(0)
-        for run in self.runs:
-            r = self.runs_table.rowCount
-            self.runs_table.insertRow(r)
-            created = datetime.datetime.fromtimestamp(run.created).strftime("%Y-%m-%d %H:%M")
-            rep = run.report
-            cells = (
-                run.title,
-                created,
-                _pct(rep.mean_iou),
-                _pct(rep.balanced_accuracy),
-                _num(rep.kappa),
-            )
-            for c, text in enumerate(cells):
-                item = qt.QTableWidgetItem(text)
-                if c == 0 and run.notes:
-                    item.setToolTip(run.notes)
-                self.runs_table.setItem(r, c, item)
+        self.list.blockSignals(True)
+        self.list.clear()
+        row = 0
+        for i, run in enumerate(self.runs):
+            created = datetime.datetime.fromtimestamp(run.created).strftime("%b %d, %H:%M")
+            text = f"{run.title}\n{created} · mIoU {_pct(run.report.mean_iou)}"
+            item = qt.QListWidgetItem(text)
+            item.setToolTip(run.notes or run.title)
+            self.list.addItem(item)
             if run.id == current:
-                self.runs_table.selectRow(r)
-        self._on_run_selected()
+                row = i
+        self.list.blockSignals(False)
+        self.count_label.text = str(len(self.runs)) if self.runs else ""
+        if self.runs:
+            self.list.setCurrentRow(row)
+            self._on_select(row)
+        else:
+            self.run = None
+            self.stack.setCurrentIndex(0)
 
-    def _selected(self):
-        rows = {i.row() for i in self.runs_table.selectedIndexes()}
-        if len(rows) != 1:
-            return None
-        r = rows.pop()
-        return self.runs[r] if r < len(self.runs) else None
-
-    def _on_run_selected(self) -> None:
-        run = self._selected()
-        for b in (self.rename_button, self.notes_button, self.delete_button, self.load_spec_button):
-            b.enabled = run is not None
-        self.prediction_combo.clear()
-        if run is None:
-            self.details.setHtml("")
-            self.show_prediction_button.enabled = False
+    def _on_select(self, row: int) -> None:
+        if not 0 <= row < len(self.runs):
             return
-        for image_id in [i for f in run.folds for i in f.test]:
-            self.prediction_combo.addItem(image_id)
-        current = self.logic.entry.id if self.logic.entry else None
-        idx = self.prediction_combo.findText(current) if current else -1
-        if idx >= 0:
-            self.prediction_combo.setCurrentIndex(idx)
-        self.show_prediction_button.enabled = self.prediction_combo.count > 0
-        self.details.setHtml(self._report_html(run))
+        self.run = self.runs[row]
+        self.stack.setCurrentIndex(1)
+        self._fill()
 
-    def _class_names(self) -> dict[int, str]:
+    def _names(self) -> dict[int, tuple[str, str]]:
         ws = self.logic.workspace
-        return {c.id: c.name for c in ws.settings.classes} if ws else {}
+        return {c.id: (c.name, c.color) for c in ws.settings.classes} if ws else {}
 
-    def _report_html(self, run) -> str:
-        names = self._class_names()
-        spec = run.spec
-        rep = run.report
-        esc = html.escape
-        out = [f"<h3>{esc(run.title)}</h3>"]
-        if run.notes:
-            out.append(f"<p><i>{esc(run.notes)}</i></p>")
-        for w in run.warnings:
-            out.append(f"<p style='color:#b35900'>⚠ {esc(w)}</p>")
+    def _fill(self) -> None:
+        run = self.run
+        spec, rep = run.spec, run.report
+        names = self._names()
+        self.title.text = run.title
+        created = datetime.datetime.fromtimestamp(run.created).strftime("%Y-%m-%d %H:%M")
         validation = (
-            _("{k}-fold, subject-disjoint").format(k=len(run.folds))
+            _("{k}-fold subject-disjoint CV").format(k=len(run.folds))
             if spec.validation == "kfold"
             else _("hold-out")
         )
-        out.append(
-            "<p>"
-            + _(
-                "PCA-LDA on {width:g} Da bins, {norm} normalisation, {var:g} PCA variance; {val}."
-            ).format(
-                width=spec.bin_width,
-                norm=spec.normalization.upper() if spec.normalization != "none" else _("no"),
-                var=spec.pca_variance,
-                val=validation,
-            )
-            + (f" {spec.shots} " + _("pixels per class.") if spec.shots else "")
-            + "</p>"
-        )
-        out.append(
-            "<p>"
-            + _(
-                "Pixel accuracy {acc}, balanced accuracy {bal}, mIoU {miou}, mean Dice {dice}, κ {kappa}."
-            ).format(
-                acc=_pct(rep.pixel_accuracy),
-                bal=_pct(rep.balanced_accuracy),
-                miou=_pct(rep.mean_iou),
-                dice=_pct(rep.mean_dice),
-                kappa=_num(rep.kappa),
-            )
-            + "</p>"
-        )
-        out.append(
-            "<table border='1' cellspacing='0' cellpadding='3'><tr><th>"
-            + "</th><th>".join([_("Class"), _("Pixels"), "IoU", "Dice"])
-            + "</th></tr>"
-        )
-        for i, cid in enumerate(rep.classes):
-            out.append(
-                f"<tr><td>{esc(names.get(cid, str(cid)))}</td><td>{int(rep.support[i]):,}</td>"
-                f"<td>{_pct(rep.iou[i])}</td><td>{_pct(rep.dice[i])}</td></tr>"
-            )
-        out.append("</table>")
-        out.append("<p><b>" + _("Confusion matrix") + "</b> (" + _("rows: truth") + ")</p>")
-        out.append("<table border='1' cellspacing='0' cellpadding='3'><tr><th></th>")
-        out += [f"<th>{esc(names.get(c, str(c)))}</th>" for c in rep.classes]
-        out.append("</tr>")
-        for i, cid in enumerate(rep.classes):
-            row = "".join(f"<td align='right'>{int(v):,}</td>" for v in rep.confusion[i])
-            out.append(f"<tr><th>{esc(names.get(cid, str(cid)))}</th>{row}</tr>")
-        out.append("</table>")
-        if len(run.folds) > 1:
-            out.append("<p><b>" + _("Folds") + "</b></p><ul>")
-            for f in run.folds:
-                out.append(
-                    "<li>"
-                    + _(
-                        "Fold {n}: mIoU {miou}, {comp} components, {train:,} training pixels; tested on {test}"
-                    ).format(
-                        n=f.index + 1,
-                        miou=_pct(f.report.mean_iou),
-                        comp=f.n_components,
-                        train=f.n_train,
-                        test=esc(", ".join(f.test)),
-                    )
-                    + "</li>"
-                )
-            out.append("</ul>")
-        if run.per_image:
-            out.append("<p><b>" + _("Per image") + "</b></p><ul>")
-            for image_id, r in run.per_image.items():
-                out.append(
-                    f"<li>{esc(image_id)}: mIoU {_pct(r.mean_iou)}, "
-                    + _("accuracy")
-                    + f" {_pct(r.pixel_accuracy)}</li>"
-                )
-            out.append("</ul>")
-        return "".join(out)
+        norm = spec.normalization.upper() if spec.normalization != "none" else _("no")
+        parts = [
+            "PCA-LDA",
+            _("{w:g} Da bins").format(w=spec.bin_width),
+            _("{n} normalisation").format(n=norm),
+            _("{v:g}% variance").format(v=spec.pca_variance * 100),
+            validation,
+        ]
+        if spec.shots:
+            parts.append(_("{n} pixels per class").format(n=spec.shots))
+        if spec.balance:
+            parts.append(_("balanced"))
+        self.subtitle.text = " · ".join(parts) + f"   —   {created}"
+        self.notes.text = f"<i>{html.escape(run.notes)}</i>" if run.notes else ""
+        self.notes.visible = bool(run.notes)
+        self.warnings.text = "<br>".join("⚠ " + html.escape(w) for w in run.warnings)
+        self.warnings.visible = bool(run.warnings)
+        self.cards["miou"].text = _pct(rep.mean_iou)
+        self.cards["bal"].text = _pct(rep.balanced_accuracy)
+        self.cards["acc"].text = _pct(rep.pixel_accuracy)
+        self.cards["dice"].text = _pct(rep.mean_dice)
+        self.cards["kappa"].text = _num(rep.kappa)
 
-    def _on_rename(self) -> None:
-        run = self._selected()
+        cm = np.asarray(rep.confusion, dtype=np.float64)
+        t = self.class_table
+        t.setRowCount(0)
+        for i, cid in enumerate(rep.classes):
+            name, color = names.get(cid, (str(cid), "#808080"))
+            t.insertRow(i)
+            item = qt.QTableWidgetItem(swatch(color), name)
+            t.setItem(i, 0, item)
+            t.setItem(i, 1, qt.QTableWidgetItem(f"{int(rep.support[i]):,}"))
+            col_sum, row_sum = cm[:, i].sum(), cm[i, :].sum()
+            precision = cm[i, i] / col_sum if col_sum else float("nan")
+            recall = cm[i, i] / row_sum if row_sum else float("nan")
+            t.setCellWidget(i, 2, _Bar(rep.iou[i], color))
+            t.setCellWidget(i, 3, _Bar(rep.dice[i], color))
+            t.setItem(i, 4, qt.QTableWidgetItem(_pct(precision)))
+            t.setItem(i, 5, qt.QTableWidgetItem(_pct(recall)))
+            t.setRowHeight(i, 26)
+        _fit_height(t)
+        self._fill_confusion()
+
+        fold_of = {img: f.index + 1 for f in run.folds for img in f.test}
+        t = self.image_table
+        t.blockSignals(True)
+        t.setRowCount(0)
+        for i, (image_id, r) in enumerate(run.per_image.items()):
+            t.insertRow(i)
+            name = qt.QTableWidgetItem(icon("image"), image_id)
+            name.setData(qt.Qt.UserRole, image_id)
+            t.setItem(i, 0, name)
+            t.setItem(i, 1, qt.QTableWidgetItem(str(fold_of.get(image_id, ""))))
+            t.setCellWidget(i, 2, _Bar(r.mean_iou))
+            t.setItem(i, 3, qt.QTableWidgetItem(_pct(r.pixel_accuracy)))
+            t.setRowHeight(i, 26)
+        t.blockSignals(False)
+        _fit_height(t)
+
+        t = self.fold_table
+        t.setRowCount(0)
+        for i, f in enumerate(run.folds):
+            t.insertRow(i)
+            t.setItem(i, 0, qt.QTableWidgetItem(str(f.index + 1)))
+            tested = qt.QTableWidgetItem(", ".join(f.test))
+            tested.setToolTip("\n".join(f.test))
+            t.setItem(i, 1, tested)
+            t.setItem(i, 2, qt.QTableWidgetItem(f"{f.n_train:,}"))
+            t.setItem(i, 3, qt.QTableWidgetItem(str(f.n_components)))
+            t.setCellWidget(i, 4, _Bar(f.report.mean_iou))
+            t.setRowHeight(i, 26)
+        _fit_height(t)
+        # show the first image straight away
+        if self.image_table.rowCount:
+            row = 0
+            for r in range(self.image_table.rowCount):
+                if self.image_table.item(r, 0).data(qt.Qt.UserRole) == self.shown_image:
+                    row = r
+            self.image_table.selectRow(row)
+
+    def _fill_confusion(self) -> None:
+        run = self.run
         if run is None:
             return
-        name = ask_text(_("Rename run"), _("Name:"), run.name)
+        rep = run.report
+        names = self._names()
+        cm = np.asarray(rep.confusion, dtype=np.float64)
+        k = len(rep.classes)
+        t = self.confusion
+        t.clear()
+        t.setRowCount(k)
+        t.setColumnCount(k)
+        labels = [names.get(c, (str(c), ""))[0] for c in rep.classes]
+        t.setHorizontalHeaderLabels(labels)
+        t.setVerticalHeaderLabels(labels)
+        rows = self.cm_mode.value == "rows"
+        sums = cm.sum(axis=1, keepdims=True)
+        frac = np.divide(cm, sums, out=np.zeros_like(cm), where=sums > 0)
+        accent = qt.QColor(ACCENT)
+        dark_text = qt.QColor("#ffffff")
+        for i in range(k):
+            for j in range(k):
+                v = frac[i, j]
+                item = qt.QTableWidgetItem(f"{100 * v:.1f}%" if rows else f"{int(cm[i, j]):,}")
+                item.setTextAlignment(qt.Qt.AlignCenter)
+                c = qt.QColor(accent)
+                c.setAlphaF(0.08 + 0.85 * v)
+                item.setBackground(qt.QBrush(c))
+                if v > 0.5:
+                    item.setForeground(qt.QBrush(dark_text))
+                f = item.font()
+                f.setBold(i == j)
+                item.setFont(f)
+                item.setToolTip(
+                    _("{n:,} pixels labeled {truth} predicted as {pred}").format(
+                        n=int(cm[i, j]), truth=labels[i], pred=labels[j]
+                    )
+                )
+                t.setItem(i, j, item)
+        t.horizontalHeader().setSectionResizeMode(qt.QHeaderView.Stretch)
+        t.verticalHeader().setSectionResizeMode(qt.QHeaderView.Fixed)
+        t.verticalHeader().setDefaultSectionSize(34)
+        t.setFixedHeight(t.horizontalHeader().height + 34 * k + 4)
+
+    # -- prediction view ---------------------------------------------------------------------
+    def _selected_image(self) -> str | None:
+        rows = {i.row() for i in self.image_table.selectedIndexes()}
+        if len(rows) != 1:
+            return None
+        item = self.image_table.item(rows.pop(), 0)
+        return item.data(qt.Qt.UserRole) if item is not None else None
+
+    def _show_selected_image(self) -> None:
+        image_id = self._selected_image()
+        if image_id is None or self.run is None:
+            return
+        self.shown_image = image_id
+        self.c.show_run_image(self.run, image_id, self.overlay_mode.value or "prediction")
+
+    # -- actions -----------------------------------------------------------------------------
+    def _on_rename(self) -> None:
+        if self.run is None:
+            return
+        name = ask_text(_("Rename run"), _("Name:"), self.run.name)
         if name is None:
             return
-        run.annotate(name=name)
-        self._fill_runs(select=run.id)
+        self.run.annotate(name=name)
+        self.refresh(select=self.run.id)
 
     def _on_notes(self) -> None:
-        run = self._selected()
-        if run is None:
+        if self.run is None:
             return
-        text = ask_text(_("Run notes"), _("Notes:"), run.notes, multiline=True)
+        text = ask_text(_("Run notes"), _("Notes:"), self.run.notes, multiline=True)
         if text is None:
             return
-        run.annotate(notes=text)
-        self._fill_runs(select=run.id)
+        self.run.annotate(notes=text)
+        self.refresh(select=self.run.id)
 
     def _on_delete(self) -> None:
-        run = self._selected()
-        if run is None:
+        if self.run is None:
             return
         if not slicer.util.confirmOkCancelDisplay(
-            _("Delete the run {name} and its predictions?").format(name=run.title)
+            _("Delete the run {name} and its predictions?").format(name=self.run.title)
         ):
             return
-        run.delete()
-        self._fill_runs()
+        self.run.delete()
+        self.run = None
+        self.refresh()
 
     def _on_reuse(self) -> None:
-        run = self._selected()
-        if run is not None:
-            self.set_spec(run.spec)
-
-    def _on_show_prediction(self) -> None:
-        run = self._selected()
-        image_id = self.prediction_combo.currentText
-        if run is None or not image_id:
-            return
-        entry = next((e for e in self.widget.entries if e.id == image_id), None)
-        if entry is None:
-            slicer.util.errorDisplay(_("{id} is no longer in the workspace.").format(id=image_id))
-            return
-        if self.logic.entry is None or self.logic.entry.id != image_id:
-            if not self.widget.confirm_discard():
-                return
-            self.widget.open_entry(entry)
-        try:
-            raster = run.prediction(image_id)
-        except OSError as exc:
-            slicer.util.errorDisplay(_("Cannot read the prediction: {error}").format(error=exc))
-            return
-        self.logic.show_prediction(raster, f"{run.title} prediction")
-
-    def _on_hide_prediction(self) -> None:
-        self.logic.remove_prediction()
+        if self.run is not None:
+            self.c.setup_page.set_spec(self.run.spec)
+            slicer.util.showStatusMessage(_("Settings copied to the experiment form."), 3000)

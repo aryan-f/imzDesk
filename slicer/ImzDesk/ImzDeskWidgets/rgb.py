@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import ctk
 import qt
 from slicer.i18n import tr as _
 
 import slicer
 
 from .common import ask_text, double_spin, int_spin, json_setting, set_json_setting
+from .style import flat_button, primary_button
 
 PRESETS_KEY = "RgbPresets"
 LAST_KEY = "RgbParams"
@@ -61,26 +63,25 @@ class RgbPanel:
 
     def __init__(self, layout, on_compute) -> None:
         self.on_compute = on_compute
-        form = qt.QFormLayout()
-        layout.addRow(form)
+        form = layout
 
         row = qt.QHBoxLayout()
         self.preset_combo = qt.QComboBox()
         self.preset_combo.toolTip = _("Presets are stored in your Slicer settings")
-        self.save_preset_button = qt.QPushButton(_("Save as…"))
-        self.delete_preset_button = qt.QPushButton(_("Delete"))
+        self.save_preset_button = flat_button("save", _("Save these parameters as a preset…"))
+        self.delete_preset_button = flat_button("trash-2", _("Delete this preset"))
         row.addWidget(self.preset_combo, 1)
         row.addWidget(self.save_preset_button)
         row.addWidget(self.delete_preset_button)
-        form.addRow(_("Preset:"), row)
+        form.addRow(_("Preset"), row)
 
         self.method_combo = qt.QComboBox()
         for key, label in METHOD_LABELS.items():
             self.method_combo.addItem(label, key)
-        form.addRow(_("Method:"), self.method_combo)
+        form.addRow(_("Method"), self.method_combo)
         self.bin_spin = double_spin(0.001, 100, 1.0, 0.1, 3)
         self.bin_spin.suffix = " Da"
-        form.addRow(_("Bin width:"), self.bin_spin)
+        form.addRow(_("Bin width"), self.bin_spin)
         mz_row = qt.QHBoxLayout()
         self.mz_lo = double_spin(0, 1e6, 0, 10, 2)
         self.mz_hi = double_spin(0, 1e6, 0, 10, 2)
@@ -89,40 +90,39 @@ class RgbPanel:
         mz_row.addWidget(self.mz_lo)
         mz_row.addWidget(qt.QLabel("–"))
         mz_row.addWidget(self.mz_hi)
-        form.addRow(_("m/z range:"), mz_row)
+        form.addRow(_("m/z range"), mz_row)
         self.norm_combo = qt.QComboBox()
         for key, label in NORM_LABELS.items():
             self.norm_combo.addItem(label, key)
-        form.addRow(_("Normalisation:"), self.norm_combo)
+        form.addRow(_("Normalisation"), self.norm_combo)
         self.log_check = qt.QCheckBox(_("log(1 + x) after normalising"))
         form.addRow("", self.log_check)
 
-        self.advanced = qt.QGroupBox(_("Advanced"))
-        self.advanced.checkable = True
-        self.advanced.checked = False
+        self.advanced = ctk.ctkCollapsibleGroupBox()
+        self.advanced.title = _("Advanced")
+        self.advanced.collapsed = True
         adv = qt.QFormLayout(self.advanced)
         self.sample_spin = int_spin(100, 10_000_000, 20_000, 1000)
         self.sample_spin.toolTip = _("At most this many pixels are used to fit the embedding")
-        adv.addRow(_("Fit on pixels:"), self.sample_spin)
+        adv.addRow(_("Fit on pixels"), self.sample_spin)
         self.perplexity_spin = double_spin(1, 500, 30, 1, 1)
-        adv.addRow(_("Perplexity (t-SNE):"), self.perplexity_spin)
+        adv.addRow(_("Perplexity (t-SNE)"), self.perplexity_spin)
         self.neighbors_spin = int_spin(2, 500, 15)
-        adv.addRow(_("Neighbours (UMAP):"), self.neighbors_spin)
+        adv.addRow(_("Neighbours (UMAP)"), self.neighbors_spin)
         self.min_dist_spin = double_spin(0, 1, 0.1, 0.05, 2)
-        adv.addRow(_("Min. distance (UMAP):"), self.min_dist_spin)
+        adv.addRow(_("Min. distance (UMAP)"), self.min_dist_spin)
         clip_row = qt.QHBoxLayout()
         self.clip_lo = double_spin(0, 100, 1, 0.5, 1)
         self.clip_hi = double_spin(0, 100, 99, 0.5, 1)
         clip_row.addWidget(self.clip_lo)
         clip_row.addWidget(qt.QLabel("–"))
         clip_row.addWidget(self.clip_hi)
-        adv.addRow(_("Clip percentiles:"), clip_row)
+        adv.addRow(_("Clip percentiles"), clip_row)
         self.seed_spin = int_spin(0, 2**31 - 1, 0)
-        adv.addRow(_("Seed:"), self.seed_spin)
+        adv.addRow(_("Seed"), self.seed_spin)
         form.addRow(self.advanced)
-        self._toggle_advanced(False)
 
-        self.compute_button = qt.QPushButton(_("Compute false RGB"))
+        self.compute_button = primary_button(_("Compute false RGB"), "sparkles")
         form.addRow(self.compute_button)
 
         self.presets = load_presets()
@@ -141,7 +141,6 @@ class RgbPanel:
         self.preset_combo.connect("activated(int)", self._on_preset)
         self.save_preset_button.connect("clicked()", self._on_save_preset)
         self.delete_preset_button.connect("clicked()", self._on_delete_preset)
-        self.advanced.connect("toggled(bool)", self._toggle_advanced)
         self.compute_button.connect("clicked()", self._on_compute)
 
     # -- parameters ------------------------------------------------------------------------
@@ -179,11 +178,6 @@ class RgbPanel:
         self.seed_spin.value = p.seed
         name = next((n for n, q in self.presets.items() if q == p), None)
         self.preset_combo.setCurrentIndex(self.preset_combo.findText(name) if name else -1)
-
-    def _toggle_advanced(self, on: bool) -> None:
-        for child in self.advanced.children():
-            if isinstance(child, qt.QWidget):
-                child.visible = on
 
     # -- presets ---------------------------------------------------------------------------
     def _fill_presets(self) -> None:
