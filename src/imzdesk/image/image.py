@@ -1,0 +1,801 @@
+"""The :class:`Image` class: one mass spectrometry image and everything attached to it."""
+
+from __future__ import annotations
+
+import logging
+import math
+import os
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import cached_property
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+
+from imzdesk.imzml import IbdReader, ImzMLIndex, SpectrumChunk, parse_imzml
+from imzdesk.optical import OpticalImage, open_optical
+from imzdesk.sidecar import (
+    Crop,
+    ImageMetadata,
+    LabelClass,
+    LabelSet,
+    OpticalLink,
+    SidecarPaths,
+    load_yaml,
+    save_array,
+    save_yaml,
+)
+from imzdesk.spatial import AffineTransform
+
+__all__ = ["Image", "PixelSelection", "find_ibd"]
+
+log = logging.getLogger(__name__)
+
+Progress = Callable[[float], None]
+"""Callback receiving the completed fraction of a pass over the spectra."""
+
+MAX_MEAN_POINTS = 200_000
+
+
+def find_ibd(imzml: str | os.PathLike) -> Path:
+    """Locate the ``.ibd`` file that belongs to an imzML file.
+
+    Parameters
+    ----------
+    imzml : path-like
+        Path to the ``.imzML`` file.
+
+    Returns
+    -------
+    Path
+        Sibling file with the same stem and an ``.ibd`` suffix (any case).
+
+    Raises
+    ------
+    FileNotFoundError
+        If no such file exists.
+    """
+    imzml = Path(imzml)
+    for suffix in (".ibd", ".IBD", ".Ibd"):
+        candidate = imzml.with_suffix(suffix)
+        if candidate.exists():
+            return candidate
+    raise FileNotFoundError(f"no .ibd file next to {imzml.name}")
+
+
+@dataclass(frozen=True, eq=False)
+class PixelSelection:
+    """A subset of the pixels of one image.
+
+    Attributes
+    ----------
+    image : Image
+        The image the pixels belong to.
+    indices : ndarray of int64, shape (k,)
+        Spectrum indices (rows of :meth:`Image.binned`).
+    """
+
+    image: Image
+    indices: np.ndarray
+
+    def __len__(self) -> int:
+        return int(self.indices.size)
+
+    @property
+    def coords(self) -> np.ndarray:
+        """``(y, x)`` positions of the selected pixels, shape ``(k, 2)``."""
+        return self.image.coords[self.indices]
+
+    def binned(
+        self,
+        width: float = 1.0,
+        mz_range: tuple[float, float] | None = None,
+        *,
+        out: np.ndarray | None = None,
+        progress: Progress | None = None,
+    ) -> np.ndarray:
+        """Binned spectra of the selected pixels; see :meth:`Image.binned`.
+
+        Parameters
+        ----------
+        width, mz_range, out, progress
+            As for :meth:`Image.binned`.
+
+        Returns
+        -------
+        ndarray of float32, shape (k, n_bins)
+            Row ``j`` belongs to ``indices[j]``.
+        """
+        return self.image.binned(width, mz_range, indices=self.indices, out=out, progress=progress)
+
+
+class Image:
+    """A mass spectrometry image stored as imzML + ibd, with its sidecar files.
+
+    Construction only parses the imzML metadata; the binary data is
+    memory-mapped and read on demand, so images far larger than memory can be
+    opened. Nothing is cached on disk: expensive results such as
+    :meth:`binned` are recomputed on every call unless you keep them.
+
+    Sidecar files in ``.imzDesk/`` next to the imzML hold metadata, labels,
+    the crop, the associated optical image and its registration. Properties
+    re-read them on every access, so they always reflect the files.
+
+    Parameters
+    ----------
+    imzml : path-like
+        Path to the ``.imzML`` file.
+    ibd : path-like, optional
+        Path to the binary file. Defaults to the sibling with the same stem.
+    index : ImzMLIndex, optional
+        A previously parsed index of ``imzml``, to skip parsing.
+
+    Attributes
+    ----------
+    path : Path
+        Absolute path of the imzML file (symlinks are not resolved).
+    ibd_path : Path
+        Absolute path of the ibd file.
+    index : ImzMLIndex
+        Parsed imzML metadata.
+    sidecar : SidecarPaths
+        Locations of the sidecar files.
+
+    Examples
+    --------
+    >>> img = Image("slide.imzML")  # doctest: +SKIP
+    >>> img.shape, img.mpp  # doctest: +SKIP
+    ((204, 230), (100.0, 100.0))
+    >>> pixels, y = img.labeled_pixels()  # doctest: +SKIP
+    >>> X = pixels.binned(width=1.0)  # (k, n_bins) features of the labeled pixels  # doctest: +SKIP
+    """
+
+    def __init__(
+        self,
+        imzml: str | os.PathLike,
+        ibd: str | os.PathLike | None = None,
+        *,
+        index: ImzMLIndex | None = None,
+    ) -> None:
+        self.path = Path(os.path.abspath(imzml))
+        self.ibd_path = Path(os.path.abspath(ibd)) if ibd is not None else find_ibd(self.path)
+        self.sidecar = SidecarPaths(self.path)
+        self.index = index if index is not None else parse_imzml(self.path)
+        self._reader: IbdReader | None = None
+        self._optical: OpticalImage | None = None
+
+    def __repr__(self) -> str:
+        return f"Image({self.name!r}, shape={self.shape}, mode={self.mode!r})"
+
+    def __enter__(self) -> Image:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    # -- basic properties ------------------------------------------------------------------
+    @property
+    def name(self) -> str:
+        """File stem, e.g. ``"slide"`` for ``slide.imzML``."""
+        return self.path.stem
+
+    @property
+    def reader(self) -> IbdReader:
+        """Memory-mapped reader of the binary data, opened on first use."""
+        if self._reader is None:
+            self._reader = IbdReader(self.ibd_path, self.index)
+        return self._reader
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        """Raster shape ``(height, width)``."""
+        return self.index.shape
+
+    @property
+    def mpp(self) -> tuple[float, float] | None:
+        """Pixel size ``(y_mpp, x_mpp)`` in microns, if the file declares it."""
+        return self.index.mpp
+
+    @property
+    def mode(self) -> Literal["continuous", "processed"]:
+        """ImzML storage mode: ``"continuous"`` (shared m/z axis) or ``"processed"``."""
+        return self.index.mode
+
+    @property
+    def spectrum_type(self) -> Literal["profile", "centroid", "unknown"]:
+        """Whether the spectra are profile or centroided, as declared."""
+        return self.index.spectrum_type
+
+    @property
+    def n_spectra(self) -> int:
+        """Number of spectra (pixels with data)."""
+        return self.index.n_spectra
+
+    @property
+    def coords(self) -> np.ndarray:
+        """Zero-based ``(y, x)`` of each spectrum, shape ``(n_spectra, 2)``."""
+        return self.index.coords
+
+    @cached_property
+    def pixel_index(self) -> np.ndarray:
+        """Spectrum index at each pixel, ``-1`` where there is none; ``(h, w)`` int64."""
+        out = np.full(self.shape, -1, dtype=np.int64)
+        out[self.coords[:, 0], self.coords[:, 1]] = np.arange(self.n_spectra)
+        return out
+
+    @property
+    def mask(self) -> np.ndarray:
+        """Boolean ``(h, w)`` raster, ``True`` where a spectrum exists."""
+        return self.pixel_index >= 0
+
+    @cached_property
+    def mz_range(self) -> tuple[float, float]:
+        """Overall ``(min, max)`` m/z across all spectra.
+
+        Taken from the imzML when every spectrum declares its range; otherwise
+        the first and last value of every m/z array are read.
+        """
+        ix = self.index
+        if ix.mz_min is not None and ix.mz_max is not None:
+            return float(ix.mz_min.min()), float(ix.mz_max.max())
+        shared = self.reader.shared_mz
+        if shared is not None:
+            return float(shared.min()), float(shared.max())
+        # imzML requires ascending m/z arrays: only the ends are read
+        lo, hi = math.inf, -math.inf
+        for i in range(self.n_spectra):
+            mz = self.reader.mz(i)
+            if mz.size:
+                lo, hi = min(lo, float(mz[0])), max(hi, float(mz[-1]))
+        if lo > hi:
+            raise ValueError(f"{self.name}: every spectrum is empty")
+        return lo, hi
+
+    # -- pixels ----------------------------------------------------------------------------
+    def raster(self, values: np.typing.ArrayLike, fill: float = np.nan) -> np.ndarray:
+        """Scatter per-spectrum values onto the image grid.
+
+        Parameters
+        ----------
+        values : array-like of shape (n_spectra, ...)
+            One value (or vector) per spectrum, in spectrum order.
+        fill : float, default=nan
+            Value for pixels without a spectrum. For integer and boolean
+            inputs ``nan`` is replaced by ``0``.
+
+        Returns
+        -------
+        ndarray of shape (h, w, ...)
+        """
+        values = np.asarray(values)
+        if values.shape[0] != self.n_spectra:
+            raise ValueError(f"expected {self.n_spectra} values, got {values.shape[0]}")
+        if values.dtype.kind in "iub" and np.isnan(fill):
+            fill = 0
+        out = np.full(self.shape + values.shape[1:], fill, dtype=values.dtype)
+        out[self.coords[:, 0], self.coords[:, 1]] = values
+        return out
+
+    def select(self, mask: np.typing.ArrayLike) -> PixelSelection:
+        """Select the pixels where ``mask`` is true.
+
+        Parameters
+        ----------
+        mask : array-like of bool, shape (h, w)
+            Pixels to select. Pixels without a spectrum are ignored.
+
+        Returns
+        -------
+        PixelSelection
+            Indices in ascending spectrum order.
+        """
+        mask = np.asarray(mask, dtype=bool)
+        if mask.shape != self.shape:
+            raise ValueError(f"mask shape {mask.shape} != image shape {self.shape}")
+        idx = self.pixel_index[mask]
+        return PixelSelection(self, np.sort(idx[idx >= 0]))
+
+    def select_indices(self, indices: np.typing.ArrayLike) -> PixelSelection:
+        """Select pixels by spectrum index.
+
+        Parameters
+        ----------
+        indices : array-like of int
+            Spectrum indices, in any order.
+
+        Returns
+        -------
+        PixelSelection
+        """
+        idx = np.asarray(indices, dtype=np.int64).reshape(-1)
+        if idx.size and (idx.min() < 0 or idx.max() >= self.n_spectra):
+            raise IndexError(f"spectrum indices must lie in 0..{self.n_spectra - 1}")
+        return PixelSelection(self, idx)
+
+    def labeled_pixels(self, *, crop: bool = True) -> tuple[PixelSelection, np.ndarray]:
+        """Return the annotated pixels and their class ids.
+
+        This is the usual starting point for training a pixel classifier.
+
+        Parameters
+        ----------
+        crop : bool, default=True
+            Only return pixels inside :attr:`crop`.
+
+        Returns
+        -------
+        selection : PixelSelection
+            Pixels with a non-zero label and a spectrum.
+        y : ndarray of uint8, shape (k,)
+            Class id of each selected pixel, aligned with ``selection``. See
+            :attr:`label_classes` for the names.
+
+        Examples
+        --------
+        >>> pixels, y = img.labeled_pixels()  # doctest: +SKIP
+        >>> X = pixels.binned()  # doctest: +SKIP
+        """
+        labels = self.labels
+        keep = labels > 0
+        if crop:
+            keep &= self.crop_mask
+        sel = self.select(keep)
+        yx = self.coords[sel.indices]
+        return sel, labels[yx[:, 0], yx[:, 1]]
+
+    # -- spectra ----------------------------------------------------------------------------
+    def spectrum(self, y: int, x: int) -> tuple[np.ndarray, np.ndarray]:
+        """Return the spectrum at pixel ``(y, x)``.
+
+        Parameters
+        ----------
+        y, x : int
+            Pixel position.
+
+        Returns
+        -------
+        mz, intensity : ndarray
+            Copies of the m/z and intensity arrays.
+
+        Raises
+        ------
+        KeyError
+            If the pixel is outside the image or has no spectrum.
+        """
+        if not (0 <= y < self.shape[0] and 0 <= x < self.shape[1]):
+            raise KeyError((y, x))
+        i = int(self.pixel_index[y, x])
+        if i < 0:
+            raise KeyError((y, x))
+        return np.array(self.reader.mz(i)), np.array(self.reader.intensities(i))
+
+    def _scan(
+        self,
+        update: Callable[[SpectrumChunk], None],
+        indices: np.ndarray | None = None,
+        progress: Progress | None = None,
+    ) -> None:
+        total = max(self.n_spectra if indices is None else indices.size, 1)
+        done = 0
+        for chunk in self.reader.iter_chunks(indices):
+            update(chunk)
+            done += chunk.indices.size
+            if progress is not None:
+                progress(done / total)
+
+    def tic(self, *, progress: Progress | None = None) -> np.ndarray:
+        """Total ion current image.
+
+        Uses the per-spectrum TIC declared in the imzML when every spectrum has
+        one (no binary data is read); otherwise sums the intensities.
+
+        Parameters
+        ----------
+        progress : callable, optional
+            Called with the completed fraction while scanning.
+
+        Returns
+        -------
+        ndarray of float32, shape (h, w)
+            ``nan`` where there is no spectrum.
+        """
+        return self.raster(self.tic_values(progress=progress))
+
+    def tic_values(self, *, progress: Progress | None = None) -> np.ndarray:
+        """Per-spectrum total ion current.
+
+        Parameters
+        ----------
+        progress : callable, optional
+            Called with the completed fraction while scanning.
+
+        Returns
+        -------
+        ndarray of float32, shape (n_spectra,)
+        """
+        if self.index.tic is not None:
+            return self.index.tic.astype(np.float32)
+        out = np.zeros(self.n_spectra, dtype=np.float32)
+
+        def update(chunk: SpectrumChunk) -> None:
+            lengths = np.diff(np.append(chunk.starts, chunk.intensity.size))
+            sums = np.zeros(chunk.indices.size)
+            nonempty = lengths > 0
+            if nonempty.any():
+                sums[nonempty] = np.add.reduceat(
+                    chunk.intensity.astype(np.float64), chunk.starts[nonempty]
+                )
+            out[chunk.indices] = sums
+
+        self._scan(update, progress=progress)
+        return out
+
+    def bin_edges(
+        self, width: float = 1.0, mz_range: tuple[float, float] | None = None
+    ) -> np.ndarray:
+        """Edges of the m/z bins used by :meth:`binned`.
+
+        Parameters
+        ----------
+        width : float, default=1.0
+            Bin width in Da.
+        mz_range : tuple of float, optional
+            ``(lo, hi)``. Defaults to the image's m/z range, widened to
+            multiples of ``width``, so that images binned with the same width
+            share a grid.
+
+        Returns
+        -------
+        ndarray of float64, shape (n_bins + 1,)
+        """
+        if width <= 0:
+            raise ValueError("bin width must be positive")
+        if mz_range is None:
+            lo, hi = self.mz_range
+            lo, hi = math.floor(lo / width) * width, math.ceil(hi / width) * width
+            if hi == lo:
+                hi = lo + width
+        else:
+            lo, hi = mz_range
+        if hi <= lo:
+            raise ValueError("empty m/z range")
+        n = max(1, round((hi - lo) / width))
+        return lo + width * np.arange(n + 1)
+
+    def binned(
+        self,
+        width: float = 1.0,
+        mz_range: tuple[float, float] | None = None,
+        *,
+        indices: np.typing.ArrayLike | None = None,
+        out: np.ndarray | None = None,
+        progress: Progress | None = None,
+    ) -> np.ndarray:
+        """Spectra summed into fixed-width m/z bins.
+
+        This is the feature matrix most analyses start from. It is computed in
+        one sequential pass over the binary file. Peaks outside the bin range
+        are dropped.
+
+        Parameters
+        ----------
+        width : float, default=1.0
+            Bin width in Da.
+        mz_range : tuple of float, optional
+            ``(lo, hi)`` m/z range; see :meth:`bin_edges`.
+        indices : array-like of int, optional
+            Only bin these spectra, in this order. Defaults to all spectra.
+        out : ndarray of shape (k, n_bins), optional
+            Array to write into instead of allocating one, e.g. a
+            :class:`numpy.memmap` to keep the result on disk.
+        progress : callable, optional
+            Called with the completed fraction while scanning.
+
+        Returns
+        -------
+        ndarray of float32, shape (k, n_bins)
+            ``out`` if given. Row ``j`` belongs to spectrum ``indices[j]``
+            (or ``j`` when all spectra are binned).
+        """
+        edges = self.bin_edges(width, mz_range)
+        lo, step, n_bins = float(edges[0]), float(edges[1] - edges[0]), edges.size - 1
+        idx = None if indices is None else np.asarray(indices, dtype=np.int64).reshape(-1)
+        k = self.n_spectra if idx is None else idx.size
+        if out is None:
+            out = np.zeros((k, n_bins), dtype=np.float32)
+        else:
+            if out.shape != (k, n_bins):
+                raise ValueError(f"out has shape {out.shape}, expected {(k, n_bins)}")
+            out[:] = 0
+        if idx is not None:
+            if idx.size and (idx.min() < 0 or idx.max() >= self.n_spectra):
+                raise IndexError(f"spectrum indices must lie in 0..{self.n_spectra - 1}")
+            if np.unique(idx).size != idx.size:
+                raise ValueError("indices must not repeat")
+            row_of = np.full(self.n_spectra, -1, dtype=np.int64)
+            row_of[idx] = np.arange(idx.size)
+
+        def update(chunk: SpectrumChunk) -> None:
+            b = np.floor((chunk.mz - lo) / step).astype(np.int64)
+            ok = (b >= 0) & (b < n_bins)
+            m = chunk.indices.size
+            flat = chunk.rows[ok] * n_bins + b[ok]
+            block = np.bincount(flat, weights=chunk.intensity[ok], minlength=m * n_bins)
+            rows = chunk.indices if idx is None else row_of[chunk.indices]
+            out[rows] = block.reshape(m, n_bins)
+
+        self._scan(update, idx, progress)
+        return out
+
+    def mean_spectrum(self, *, progress: Progress | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """Mean spectrum over all pixels.
+
+        In continuous mode this is exact. In processed mode, spectra are
+        accumulated on a regular grid whose spacing matches the median spacing
+        of the longest spectrum (capped at 200,000 points).
+
+        Parameters
+        ----------
+        progress : callable, optional
+            Called with the completed fraction while scanning.
+
+        Returns
+        -------
+        mz, intensity : ndarray of float32
+        """
+        shared = self.reader.shared_mz
+        total = np.zeros(1 if shared is None else shared.size, dtype=np.float64)
+        if shared is not None:
+            grid = shared.astype(np.float64)
+
+            def update(chunk: SpectrumChunk) -> None:
+                total[:] += chunk.intensity.reshape(chunk.indices.size, -1).sum(0, np.float64)
+
+        else:
+            longest = self.reader.mz(int(np.argmax(self.index.mz_length)))
+            lo, hi = self.mz_range
+            span = max(hi - lo, 1e-9)
+            spacing = float(np.median(np.diff(longest))) if longest.size > 1 else span / 1000
+            spacing = max(spacing, span / MAX_MEAN_POINTS)
+            grid = lo + spacing * np.arange(int(span / spacing) + 1)
+            total = np.zeros(grid.size, dtype=np.float64)
+
+            def update(chunk: SpectrumChunk) -> None:
+                b = np.rint((chunk.mz - lo) / spacing).astype(np.int64)
+                ok = (b >= 0) & (b < grid.size)
+                total[:] += np.bincount(b[ok], weights=chunk.intensity[ok], minlength=grid.size)
+
+        self._scan(update, progress=progress)
+        return grid.astype(np.float32), (total / max(self.n_spectra, 1)).astype(np.float32)
+
+    # -- metadata ---------------------------------------------------------------------------
+    @property
+    def metadata(self) -> ImageMetadata:
+        """User metadata: Subject ID and custom fields."""
+        return load_yaml(ImageMetadata, self.sidecar.metadata)
+
+    def save_metadata(self, metadata: ImageMetadata) -> None:
+        """Persist user metadata.
+
+        Parameters
+        ----------
+        metadata : ImageMetadata
+            New metadata.
+        """
+        save_yaml(metadata, self.sidecar.metadata)
+
+    # -- crop -------------------------------------------------------------------------------
+    @property
+    def crop(self) -> Crop | None:
+        """The region of interest, or ``None`` for the whole image.
+
+        Cropping never changes the file: it marks the part of the image that
+        is shown and modelled. Coordinates (labels, registration) stay in the
+        full image frame. A stored crop is clipped to the image.
+        """
+        if not self.sidecar.crop.exists():
+            return None
+        c = load_yaml(Crop, self.sidecar.crop)
+        h, w = self.shape
+        y0, x0, y1, x1 = min(c.y0, h - 1), min(c.x0, w - 1), min(c.y1, h), min(c.x1, w)
+        if (y0, x0, y1, x1) == (0, 0, h, w):
+            return None
+        return Crop(y0=y0, x0=x0, y1=max(y1, y0 + 1), x1=max(x1, x0 + 1))
+
+    def save_crop(self, crop: Crop | tuple[int, int, int, int] | None) -> None:
+        """Set or clear the crop.
+
+        Parameters
+        ----------
+        crop : Crop or tuple of int or None
+            ``(y0, x0, y1, x1)`` with half-open bounds, or ``None`` for the
+            whole image. A crop covering the whole image is stored as ``None``.
+        """
+        if crop is not None and not isinstance(crop, Crop):
+            y0, x0, y1, x1 = crop
+            crop = Crop(y0=y0, x0=x0, y1=y1, x1=x1)
+        h, w = self.shape
+        if crop is not None and (crop.y1 > h or crop.x1 > w):
+            raise ValueError(f"crop {crop.y0, crop.x0, crop.y1, crop.x1} exceeds image {h, w}")
+        if crop is None or (crop.y0, crop.x0, crop.y1, crop.x1) == (0, 0, h, w):
+            self.sidecar.crop.unlink(missing_ok=True)
+        else:
+            save_yaml(crop, self.sidecar.crop)
+
+    @property
+    def crop_mask(self) -> np.ndarray:
+        """Boolean ``(h, w)`` raster, ``True`` inside :attr:`crop` (everywhere without one)."""
+        c = self.crop
+        if c is None:
+            return np.ones(self.shape, bool)
+        out = np.zeros(self.shape, bool)
+        out[c.slices] = True
+        return out
+
+    # -- labels -----------------------------------------------------------------------------
+    @property
+    def labels(self) -> np.ndarray:
+        """Label raster, ``(h, w)`` uint8; ``0`` means unlabeled.
+
+        A stored raster whose shape does not match the image is ignored.
+        """
+        path = self.sidecar.labels
+        if path.exists():
+            arr = np.load(path, allow_pickle=False)
+            if arr.shape == self.shape:
+                return arr.astype(np.uint8, copy=False)
+            log.warning("ignoring %s: shape %s != %s", path.name, arr.shape, self.shape)
+        return np.zeros(self.shape, dtype=np.uint8)
+
+    @property
+    def label_classes(self) -> list[LabelClass]:
+        """The classes the label ids stand for (empty when none were saved)."""
+        return load_yaml(LabelSet, self.sidecar.label_classes).classes
+
+    def save_labels(
+        self,
+        labels: np.typing.ArrayLike,
+        classes: list[LabelClass] | None = None,
+    ) -> None:
+        """Persist the label raster and, optionally, its classes.
+
+        Parameters
+        ----------
+        labels : array-like of int, shape (h, w)
+            Class ids, ``0`` for unlabeled, at most 255.
+        classes : list of LabelClass, optional
+            Replace the stored classes. When omitted the stored classes are
+            kept.
+
+        Raises
+        ------
+        ValueError
+            If the shape is wrong, an id is out of range, or a used id has no
+            class (when classes are given or already stored).
+        """
+        arr = np.asarray(labels)
+        if arr.shape != self.shape:
+            raise ValueError(f"labels shape {arr.shape} != image shape {self.shape}")
+        if arr.size and (arr.min() < 0 or arr.max() > 255):
+            raise ValueError("label ids must lie in 0..255")
+        label_set = LabelSet(classes=classes) if classes is not None else None
+        known = label_set.classes if label_set is not None else self.label_classes
+        if known:
+            missing = set(np.unique(arr).tolist()) - {0} - {c.id for c in known}
+            if missing:
+                raise ValueError(f"label ids without a class: {sorted(missing)}")
+        save_array(arr.astype(np.uint8), self.sidecar.labels)
+        if label_set is not None:
+            save_yaml(label_set, self.sidecar.label_classes)
+
+    def save_label_classes(self, classes: list[LabelClass]) -> None:
+        """Persist the classes without touching the raster (e.g. to rename one).
+
+        Parameters
+        ----------
+        classes : list of LabelClass
+            New classes.
+        """
+        save_yaml(LabelSet(classes=classes), self.sidecar.label_classes)
+
+    # -- optical image ----------------------------------------------------------------------
+    @property
+    def optical_link(self) -> OpticalLink | None:
+        """The associated optical image, as stored, or ``None``."""
+        if not self.sidecar.optical.exists():
+            return None
+        return load_yaml(OpticalLink, self.sidecar.optical)
+
+    @property
+    def optical_path(self) -> Path | None:
+        """Absolute path of the associated optical image, or ``None``."""
+        link = self.optical_link
+        if link is None:
+            return None
+        return Path(os.path.normpath(self.path.parent / link.path))
+
+    @property
+    def optical(self) -> OpticalImage | None:
+        """The associated optical image, opened on first access, or ``None``."""
+        path = self.optical_path
+        if path is None:
+            return None
+        if self._optical is None or self._optical.path != path:
+            if self._optical is not None:
+                self._optical.close()
+            self._optical = open_optical(path)
+        return self._optical
+
+    @property
+    def optical_mpp(self) -> tuple[float, float] | None:
+        """Optical level-0 resolution: the stored override, else the file's own."""
+        link = self.optical_link
+        if link is not None and link.mpp is not None:
+            return link.mpp
+        optical = self.optical
+        return optical.mpp if optical is not None else None
+
+    def set_optical(
+        self, path: str | os.PathLike | None, mpp: tuple[float, float] | None = None
+    ) -> None:
+        """Associate (or, with ``None``, dissociate) an optical image.
+
+        Switching to a different optical image, or removing it, deletes the
+        registration, which no longer applies.
+
+        Parameters
+        ----------
+        path : path-like or None
+            Optical image file.
+        mpp : tuple of float, optional
+            Resolution override ``(y_mpp, x_mpp)``.
+
+        Raises
+        ------
+        FileNotFoundError
+            If ``path`` is not a file.
+        """
+        old = self.optical_path
+        if self._optical is not None:
+            self._optical.close()
+            self._optical = None
+        if path is None:
+            self.sidecar.optical.unlink(missing_ok=True)
+            self.sidecar.registration.unlink(missing_ok=True)
+            return
+        target = Path(os.path.abspath(path))
+        if not target.is_file():
+            raise FileNotFoundError(target)
+        rel = os.path.relpath(target, self.path.parent)
+        save_yaml(OpticalLink(path=Path(rel).as_posix(), mpp=mpp), self.sidecar.optical)
+        if old is not None and old != target:
+            self.sidecar.registration.unlink(missing_ok=True)
+
+    @property
+    def transform(self) -> AffineTransform | None:
+        """Registration, optical level-0 pixels → MSI pixels, or ``None``."""
+        path = self.sidecar.registration
+        return AffineTransform.load(path) if path.exists() else None
+
+    def save_transform(self, transform: AffineTransform | None) -> None:
+        """Persist (or with ``None``, delete) the registration.
+
+        Parameters
+        ----------
+        transform : AffineTransform or None
+            Optical level-0 pixels → MSI pixels.
+        """
+        if transform is None:
+            self.sidecar.registration.unlink(missing_ok=True)
+        else:
+            transform.save(self.sidecar.registration)
+
+    def close(self) -> None:
+        """Release the memory map and the optical image. Safe to call more than once."""
+        if self._reader is not None:
+            self._reader.close()
+            self._reader = None
+        if self._optical is not None:
+            self._optical.close()
+            self._optical = None

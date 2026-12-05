@@ -1,0 +1,61 @@
+[project]
+name = "imzDesk"
+version = "0.2.0"
+description = "Read imzML mass spectrometry images together with their imzDesk annotations, metadata and registrations."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2",
+    "openslide-bin>=4",
+    "openslide-python>=1",
+    "pillow>=12",
+    "pydantic>=2",
+    "pyyaml>=6",
+]
+
+[project.urls]
+Repository = "https://github.com/aryan-f/imzDeskNew"
+
+[build-system]
+requires = ["uv_build>=0.13.12,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "griffe>=2",
+    "pyimzml>=1.5",
+    "pytest>=9",
+    "pytest-cov>=7",
+    "ruff>=0.17",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.coverage.run]
+source = ["imzdesk"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+fail_under = 95
+exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError", "@overload", "@abstractmethod"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["docs/node_modules"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "NPY", "RUF", "D"]
+ignore = ["D105", "D107", "D203", "D213", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D"]
+"docs/**" = ["D"]
+"slicer/**" = ["D", "N"]
