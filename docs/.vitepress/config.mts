@@ -6,8 +6,22 @@ export default defineConfig({
   base: "/imzDeskNew/",
   cleanUrls: true,
   themeConfig: {
-    nav: [{ text: "Python API", link: "/api/" }],
+    nav: [
+      { text: "Workbench", link: "/workbench/" },
+      { text: "Python API", link: "/api/" },
+    ],
     sidebar: {
+      "/workbench/": [
+        {
+          text: "Workbench",
+          items: [
+            { text: "Overview", link: "/workbench/" },
+            { text: "Optical images", link: "/workbench/registration" },
+            { text: "Annotation", link: "/workbench/annotation" },
+            { text: "Modeling", link: "/workbench/modeling" },
+          ],
+        },
+      ],
       "/api/": [
         {
           text: "Python API",

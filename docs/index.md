@@ -6,6 +6,9 @@ hero:
   tagline: Inspect, register, annotate and model imzML images. Use the annotations in your own code.
   actions:
     - theme: brand
+      text: Workbench
+      link: /workbench/
+    - theme: alt
       text: Python API
       link: /api/
 ---
