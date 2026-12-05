@@ -7,38 +7,46 @@ optical image onto the MSI, are saved in the image's sidecar.
 
 ## Associating an image
 
-In **Optical image**, pick one of the suggested files (images in the same
-folder, those starting with the MSI's name first) or browse for one, then
-click **Associate**. If the file does not state its resolution, enter it in µm
-per pixel. Without one, the optical image is shown with square pixels, about
-as large as the MSI, and registration fits only the transform's shape.
+On the *Optical image* page, pick one of the suggested files (images in the
+same folder, those starting with the MSI's name first) or browse for another.
+If the file does not state its resolution, enter its pixel size in µm. Without
+one, the optical image is shown with square pixels, about as large as the MSI,
+and registration fits only the transform's shape. The trash button removes the
+association and its registration.
 
 Large whole-slide images are shown from the pyramid level that gives a few
 optical pixels per MSI pixel.
 
 ## Viewing
 
-Tick **Show** and choose:
+The layout buttons in the tool bar show:
 
-- **Overlay**: the registered optical image over the MSI in the red view, with
-  an opacity slider;
-- **Side by side**: the MSI on the left, the optical image in its own frame on
-  the right.
+- **Split**: the MSI on the left and the optical image on the right, both in
+  the MSI's frame. With the link button on, they pan and zoom together, so the
+  same tissue stays under the cursor in both.
+- **Overlay**: the registered optical image over the MSI, with an opacity
+  slider in the tool bar.
+
+The status bar shows the optical pixel under the cursor.
 
 ## Landmark registration
 
 1. Choose the transform: **rigid** (rotation and translation), **similarity**
    (plus uniform scale) or **affine**.
-2. Place a point on the MSI (red view), then the matching point on the optical
-   image (yellow view, in side-by-side mode). The *n*-th points of the two
-   lists form pair *n*; drag them to refine.
-3. The transform is refitted after every change. The table lists each pair's
-   residual and the RMS error, in µm.
-4. **Save** stores the transform and the landmarks
-   (`.imzDesk/<stem>.landmarks.yaml`). **Clear** removes all points;
-   **Reset** deletes the stored registration and landmarks.
+2. Pick the *Landmarks* tool (**L**); the views switch to *Split*. Click a
+   recognisable spot on the MSI, then the same spot on the optical image (or
+   the other way round). The hint on the page says which view needs the next
+   click; clicking the same view again moves the point instead. Drag points to
+   refine them.
+3. The transform is refitted after every change, and the optical image moves
+   with it. The table lists each pair's residual and the RMS error, in µm;
+   unusually large residuals are shown in red.
+4. Landmarks (`.imzDesk/<stem>.landmarks.yaml`) and the transform are saved
+   automatically. The reset button deletes the stored registration and
+   landmarks.
 
 At least two pairs are needed for rigid and similarity transforms, three for
-affine. Remove a bad pair by selecting its row and clicking **Remove pair**.
+affine. Remove a bad pair by selecting its row and pressing **Delete** (or the
+**−** button).
 
 Automatic registration is planned.

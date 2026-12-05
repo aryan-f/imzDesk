@@ -1,13 +1,27 @@
 # The imzDesk workbench
 
 The workbench is a [3D Slicer](https://www.slicer.org/) extension with a single
-module, *imzDesk* (category *Mass Spectrometry*). Its panel has one section per
-task: **Workspace**, **Image**, **Optical image**, **Annotation**, **Metadata**
-and **Modeling**.
+module, *imzDesk* (category *Mass Spectrometry*). While the module is open it
+replaces Slicer's interface with its own:
 
-Everything it saves lives next to the images, in hidden `.imzDesk` folders
-(see [Sidecar files](/api/sidecar)). The images themselves are never copied or
-changed, and any Slicer scene is only a view of those files.
+![The imzDesk workbench](/screenshots/images.png)
+
+- the **tool bar** at the top: *Images* and *Modeling*, the open image with
+  previous/next buttons, the view layout, the tools, the spectrum plot, *Fit*,
+  whether everything is saved, and a menu;
+- the **image browser** on the left;
+- the **views** in the middle: the MSI, the optical image and the spectrum plot;
+- the **inspector** on the right, whose pages (*Display*, *Labels*, *Optical
+  image*, *Metadata*) are picked from the icons along its edge;
+- the **status bar**, showing the pixel under the cursor, its value and class,
+  and the progress of background work.
+
+*Leave imzDesk* in the menu (or picking another module) brings Slicer's own
+interface back; the image stays loaded in the scene.
+
+Everything is saved as you work, next to the images, in hidden `.imzDesk`
+folders (see [Sidecar files](/api/sidecar)). The images themselves are never
+copied or changed, and the Slicer scene is only a view of those files.
 
 ## Installation
 
@@ -18,42 +32,54 @@ UMAP.
 
 During development, see the repository's README.
 
-## Workspace
+## Workspace and images
 
-Pick a folder. It is searched recursively for `.imzML` files, which are listed
-as a tree that mirrors the folders; the *Labels* and *Optical* columns show
-which images are annotated or have an optical image. Type in the filter box to
-narrow the list.
+Open a folder with the folder button in the browser, *Open workspace…* in the
+menu, or **Ctrl+O**; recent workspaces are in the menu too. The folder is
+searched recursively for `.imzML` files, listed as a tree that mirrors the
+folders. Icons after a name show that the image has an optical image (a
+microscope, or a link once registered) and labels (a tag). Type in the filter
+box to narrow the list.
 
-Tick **Thumbnails** to draw a thumbnail for every image, in the background.
-The combo picks what they show: the TIC in the current colormap, or false RGB
-from one of your presets. The choice is a workspace setting.
+Click an image to open it; **←** and **→** step through the (filtered) list.
+Images open in the background, so the workbench stays responsive with large
+files.
 
-Double-click an image to open it.
+## Navigating the views
 
-## Viewing an image
+- **Drag** to pan, **scroll** to zoom at the cursor, **F** (or *Fit*) to fit the
+  image to its view. A fitted view stays fitted when panels are resized, until
+  you pan or zoom.
+- The layout buttons show the **MSI** alone, the MSI and the optical image
+  **side by side** (*Split*), or the optical image as an **overlay** on the MSI
+  with an opacity slider. With *Split*, the link button pans and zooms both
+  views together.
 
-**Show** switches the red view between:
+## Display
 
-- **TIC**, the total ion current, in the selected colormap;
-- **Ion**, the ion image of one m/z ± a tolerance;
-- **RGB**, a false-colour image (see below).
+The *Display* page shows the image's size, pixel size, number of spectra and
+m/z range, and how it is rendered:
 
-Display windows are computed from the pixels inside the crop, so a bright
-artefact outside the tissue does not wash the image out.
+- **TIC**, the total ion current, or **Ion**, the ion image of one m/z ± a
+  tolerance, in the selected colormap. **Contrast** sets the percentiles mapped
+  to the ends of the colormap; they are computed from the pixels inside the
+  crop, so a bright artefact outside the tissue does not wash the image out.
+- **False RGB** (see below).
 
 ### Spectra
 
-Tick **Show spectrum** to add a plot under the image. Place the *Pick pixel*
-point on the image and drag it around to see each pixel's spectrum, or click
-**Mean spectrum** for the mean over all pixels (computed once, then cached).
-Centroid spectra are drawn as sticks.
+Click a pixel (with the *Navigate* tool, **V**) to plot its spectrum; the plot
+opens below the image. **Shift**-click to compare up to eight pixels, each in
+its own colour with a matching marker on the image. **Mean spectrum** adds the
+mean over all pixels (computed once, then cached). **S** shows or hides the
+plot. Centroid spectra are drawn as sticks.
 
 ### Crop
 
-**Edit** shows a box over the image; drag its handles and click **Apply**.
-The crop limits false RGB, the magic wand, thumbnails, display windows and the
-pixels used for modeling. **Clear** goes back to the whole image.
+Pick the *Crop* tool (**C**) and drag the box's handles; **Enter** (or picking
+another tool) applies it, **Esc** cancels. The crop limits false RGB, the magic
+wand, the contrast and the pixels used for modeling. *Reset* goes back to the
+whole image.
 
 ### False RGB
 
@@ -63,9 +89,8 @@ t-SNE or UMAP; each dimension becomes a colour channel. t-SNE and UMAP run on
 a random sample of pixels (*Advanced*), and the rest are placed by their
 nearest neighbours.
 
-Save parameter sets you like as **presets** (*Save as…*). Presets are stored
-in your Slicer settings, so they are available in every workspace and can be
-used for thumbnails.
+Save parameter sets you like as **presets**. Presets are stored in your Slicer
+settings, so they are available in every workspace.
 
 Binned spectra and embeddings are cached in `.imzDesk/<stem>.cache/`, keyed by
 the image files' size and modification time, so recomputing with the same
@@ -74,11 +99,38 @@ parameters is instant. The cache can be deleted at any time.
 ## Metadata
 
 Free-form key–value fields for each image, saved as
-`.imzDesk/<stem>.metadata.yaml`. *Subject ID* is always shown; modeling uses it
-to keep a subject's images out of both training and evaluation.
+`.imzDesk/<stem>.metadata.yaml` as you type. *Subject ID* is always shown;
+modeling uses it to keep a subject's images out of both training and
+evaluation.
+
+## Saving
+
+There is no save button: labels, metadata, crops, landmarks and registrations
+are written to the sidecar files a moment after each change, and before
+another image is opened. The tool bar shows *All changes saved* once they are
+on disk (**Ctrl+S** saves at once). If a file cannot be written, it says *Not
+saved* and the status bar gives the reason.
+
+## Keyboard shortcuts
+
+| Keys | Action |
+| --- | --- |
+| **V**, **C**, **B**, **E**, **W**, **L** | Navigate, Crop, Brush, Eraser, Magic wand, Landmarks |
+| **Esc** / **Enter** | Back to Navigate (cancelling a crop) / apply the crop |
+| **←** / **→** | Previous / next image |
+| **F** | Fit the image to the view |
+| **S** | Spectrum plot |
+| **1** – **9** | Pick a class |
+| **[** / **]** | Smaller / larger brush |
+| **O** | Paint over other classes |
+| **Ctrl+Z** / **Ctrl+Shift+Z** | Undo / redo a label edit |
+| **Ctrl+1** / **Ctrl+2** | Images / Modeling |
+| **Ctrl+O** | Open a workspace |
+| **Ctrl+S** | Save now |
+
+*Keyboard shortcuts* in the menu lists them too.
 
 ## Long tasks
 
-Heavy work (binning, embeddings, modeling, thumbnails) runs in the background
-with a progress bar and can be cancelled. Results that take long to compute are
-cached as described above.
+Heavy work (opening images, ion images, binning, embeddings, modeling) runs in
+the background; the status bar shows its progress and a button to cancel it.
