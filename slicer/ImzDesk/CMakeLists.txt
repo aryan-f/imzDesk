@@ -6,6 +6,7 @@ set(MODULE_PYTHON_SCRIPTS
   ${MODULE_NAME}.py
   ImzDeskLib/__init__.py
   ImzDeskLib/cache.py
+  ImzDeskLib/deepzoom.py
   ImzDeskLib/features.py
   ImzDeskLib/geometry.py
   ImzDeskLib/jobs.py
@@ -31,6 +32,7 @@ set(MODULE_PYTHON_SCRIPTS
   ImzDeskWidgets/style.py
   ImzDeskWidgets/viewer.py
   ImzDeskWidgets/views.py
+  ImzDeskWidgets/zoom.py
   ImzDeskEffects/MagicWand.py
   )
 

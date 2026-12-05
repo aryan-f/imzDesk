@@ -29,6 +29,7 @@ from .inspector import Page
 from .style import Segmented, button, flat_button, form, hint, muted, section
 from .viewer import style_marker
 from .views import slice_node_id
+from .zoom import DeepZoom
 
 log = logging.getLogger(__name__)
 
@@ -52,7 +53,9 @@ class OpticalView:
         self.points_visible = False
         self.level0_spacing: tuple[float, float] | None = None
         self.fit_mpp: tuple[float, float] | None = None
+        self.downsample: tuple[float, float] | None = None
         self.stored_kind = "affine"
+        self.zoom = DeepZoom(self)
 
     @property
     def raw(self):
@@ -66,6 +69,7 @@ class OpticalView:
 
     def clear(self) -> None:
         """Remove every node."""
+        self.zoom.clear()
         for node in (self.registered, self.transform_node, self.msi_points, self.optical_points):
             if node is not None and slicer.mrmlScene.IsNodePresent(node):
                 slicer.mrmlScene.RemoveNode(node)
@@ -75,7 +79,8 @@ class OpticalView:
         """Drop node references (after a scene close)."""
         self.registered = self.transform_node = None
         self.msi_points = self.optical_points = None
-        self.level0_spacing = self.fit_mpp = None
+        self.level0_spacing = self.fit_mpp = self.downsample = None
+        self.zoom.forget()
 
     # -- loading ---------------------------------------------------------------------------
     def read(self, job=None):
@@ -119,6 +124,7 @@ class OpticalView:
             s = max(msi_spacing[0] * w / w0, msi_spacing[1] * h / h0)
             self.level0_spacing = (s, s)
             self.fit_mpp = (s * 1000, s * 1000)
+        self.downsample = tuple(downsample)
         spacing, origin = level_geometry(self.level0_spacing, downsample)
         scene = slicer.mrmlScene
         name = Path(image.optical_path).name
@@ -133,6 +139,7 @@ class OpticalView:
         self.registered.SetAndObserveTransformNodeID(self.transform_node.GetID())
         self.update_transform()
         self._create_points()
+        self.zoom.start()
 
     def update_transform(self, transform=None) -> None:
         """Apply ``transform`` (default: the stored registration, else a scale-only guess)."""

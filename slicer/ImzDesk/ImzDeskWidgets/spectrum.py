@@ -3,7 +3,9 @@ colour with a matching marker on the image) and the mean spectrum.
 
 The plot zooms along m/z only, with the intensity axis fitted to what is visible:
 drag across a range to zoom to it, scroll to zoom at the cursor, drag with the
-middle button to pan, double-click to see the whole spectrum.
+middle button to pan, double-click to see the whole spectrum. A single click
+shows the ion image at that m/z. Spectra can be shown raw or normalised, each
+on its own, the way the models see them.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from .views import slice_node_id
 
 MAX_PROBES = len(SERIES)
 MEAN_COLOR = "#868E96"
+MARKER_COLOR = "#4C6EF5"
 
 
 def _rgb(color: str) -> tuple[float, float, float]:
@@ -46,6 +49,7 @@ class _Series:
         self.series.SetColor(*_rgb(color))
         self.mz = np.zeros(0)
         self.intensity = np.zeros(0)
+        self.raw = None
 
     def peak(self, lo: float, hi: float) -> float:
         """Highest intensity with m/z in ``[lo, hi]``."""
@@ -53,11 +57,27 @@ class _Series:
         b = int(np.searchsorted(self.mz, hi, side="right"))
         return float(self.intensity[a:b].max()) if b > a else 0.0
 
-    def set(self, mz, intensity, spectrum_type: str) -> None:
-        mz = np.asarray(mz, dtype=np.float64)
-        intensity = np.asarray(intensity, dtype=np.float64)
+    def set(self, mz, intensity, spectrum_type: str, normalization: str | None = None) -> None:
+        """Show a spectrum; ``normalization`` (``"tic"``, ``"rms"``, ``"max"``) scales it."""
+        self.raw = (
+            np.asarray(mz, dtype=np.float64),
+            np.asarray(intensity, dtype=np.float64),
+            spectrum_type,
+        )
+        self.render(normalization)
+
+    def render(self, normalization: str | None) -> None:
+        """Redraw the stored spectrum, raw or normalised."""
+        if self.raw is None:
+            return
+        mz, intensity, spectrum_type = self.raw
+        if normalization and intensity.size:
+            from ImzDeskLib.processing import normalize
+
+            intensity = normalize(intensity[np.newaxis], normalization)[0].astype(np.float64)
         order = np.argsort(mz, kind="stable")
-        self.mz, self.intensity = mz[order], intensity[order]
+        mz, intensity = mz[order], intensity[order]
+        self.mz, self.intensity = mz, intensity
         if spectrum_type == "centroid" and mz.size:
             # draw each peak as a stick from zero
             mz = np.repeat(mz, 3)
@@ -83,6 +103,15 @@ class _PlotFilter(qt.QObject):
         self.press_x = None
         self.pan_x = None
         self.pan_range = None
+        self.pending_mz = None
+        self.click_timer = qt.QTimer(self)
+        self.click_timer.setSingleShot(True)
+        self.click_timer.connect("timeout()", self._on_click_timeout)
+
+    def _on_click_timeout(self) -> None:
+        mz, self.pending_mz = self.pending_mz, None
+        if mz is not None:
+            self.owner.pick_mz(mz)
 
     # pixel <-> m/z through the chart's bottom axis
     def _axis(self):
@@ -134,6 +163,8 @@ class _PlotFilter(qt.QObject):
             return True
         if t == qt.QEvent.MouseButtonDblClick:
             if event.button() == qt.Qt.LeftButton:
+                self.click_timer.stop()
+                self.pending_mz = None
                 self.owner.reset_zoom()
             return True
         if t == qt.QEvent.MouseButtonPress:
@@ -178,6 +209,10 @@ class _PlotFilter(qt.QObject):
                     a, b = self.mz_at(min(start, end)), self.mz_at(max(start, end))
                     if a is not None and b is not None:
                         self.owner.set_x_range(a, b)
+                else:
+                    # a click: wait out a possible double-click, then pick the m/z
+                    self.pending_mz = self.mz_at(end)
+                    self.click_timer.start(qt.QApplication.doubleClickInterval())
             self.pan_x = self.pan_range = None
             return True
         return False
@@ -226,6 +261,12 @@ class SpectrumView:
         self._number = 0
         self._filters: dict[int, _PlotFilter] = {}
         self.zoom: tuple[float, float] | None = None  # m/z range, None for everything
+        self.normalization: str | None = None  # None (raw), "tic", "rms" or "max"
+        self.marker: _Series | None = None  # the ion image's m/z
+        self.marker_mz: float | None = None
+        self.header = None  # SpectrumHeader placed above the plot
+        self.on_pick = None  # callable(mz): a click on the plot
+        self.on_change = None  # callable(): what the plot shows changed
 
     @property
     def pixel(self) -> tuple[int, int] | None:
@@ -247,7 +288,9 @@ class SpectrumView:
 
     def _update_title(self) -> None:
         empty = not self.probes and self.mean is None
-        self.chart.SetTitle(_("Click a pixel to plot its spectrum") if empty else "")
+        self.chart.SetTitle(
+            _("Pick the Probe tool (P) and click a pixel to plot its spectrum") if empty else ""
+        )
         self.chart.SetTitleVisibility(empty)
         self.chart.SetLegendVisibility(not empty)
         if empty:
@@ -289,7 +332,13 @@ class SpectrumView:
             view = lm.plotWidget(0).mrmlPlotViewNode()
             if view.GetPlotChartNodeID() != self.chart.GetID():
                 view.SetPlotChartNodeID(self.chart.GetID())
-            plot = lm.plotWidget(0).plotView()
+            widget = lm.plotWidget(0)
+            if self.header is not None and self.header.parent() is not widget:
+                layout = widget.layout()
+                if layout is not None:
+                    layout.insertWidget(0, self.header)
+                    self.header.show()
+            plot = widget.plotView()
             key = id(plot)
             if key not in self._filters:
                 f = _PlotFilter(plot, self)
@@ -350,6 +399,8 @@ class SpectrumView:
         self.chart.SetYAxisRangeAuto(False)
         self.chart.SetXAxisRange(lo, hi)
         self.chart.SetYAxisRange(0.0, top * 1.05)
+        if self.marker is not None and self.marker_mz is not None:
+            self.marker.set([self.marker_mz] * 2, [0.0, top * 1.05], "profile")
         self.chart.EndModify(modifying)
 
     def _sync_chart(self) -> None:
@@ -359,6 +410,16 @@ class SpectrumView:
             self.chart.AddAndObservePlotSeriesNodeID(self.mean.series.GetID())
         for p in self.probes:
             self.chart.AddAndObservePlotSeriesNodeID(p.spectrum.series.GetID())
+        if self.marker_mz is not None and (self.probes or self.mean is not None):
+            if self.marker is None or not slicer.mrmlScene.IsNodePresent(self.marker.series):
+                self.marker = _Series(_("Ion image"), MARKER_COLOR)
+                self.marker.series.SetLineStyle(slicer.vtkMRMLPlotSeriesNode.LineStyleDash)
+            self.chart.AddAndObservePlotSeriesNodeID(self.marker.series.GetID())
+        self.chart.SetYAxisTitle(
+            _("Intensity")
+            if not self.normalization
+            else _("Intensity / {norm}").format(norm=self.normalization.upper())
+        )
         self._update_title()
         if self.zoom is not None:
             lo, hi = self.zoom
@@ -401,7 +462,7 @@ class SpectrumView:
         """Remove every node (when the image closes)."""
         for p in self.probes:
             self._remove(p.nodes())
-        for series in (self.mean, self.placeholder):
+        for series in (self.mean, self.placeholder, self.marker):
             if series is not None:
                 self._remove(series.nodes())
         self._remove((self.chart, self.point))
@@ -409,7 +470,8 @@ class SpectrumView:
 
     def forget(self) -> None:
         """Drop node references (after a scene close)."""
-        self.chart = self.point = self.mean = self.placeholder = None
+        self.chart = self.point = self.mean = self.placeholder = self.marker = None
+        self.marker_mz = None
         self.probes = []
         self._number = 0
         self.zoom = None
@@ -444,7 +506,7 @@ class SpectrumView:
         self._number += 1
         probe = Probe(y, x, color, self._number)
         mz, intensity = image.spectrum(y, x)
-        probe.spectrum.set(mz, intensity, image.spectrum_type)
+        probe.spectrum.set(mz, intensity, image.spectrum_type, self.normalization)
         r, a, _1 = yx_to_ras(spacing_mm(image.mpp)) @ [y, x, 1]
         probe.marker.AddControlPoint(r, a, 0)
         self.probes.append(probe)
@@ -454,11 +516,152 @@ class SpectrumView:
         """Plot the mean spectrum (behind the picked pixels)."""
         if self.mean is None or not slicer.mrmlScene.IsNodePresent(self.mean.series):
             self.mean = _Series(_("Mean spectrum"), MEAN_COLOR)
-        self.mean.set(mz, intensity, self.logic.image.spectrum_type)
+        self.mean.set(mz, intensity, self.logic.image.spectrum_type, self.normalization)
         self._sync_chart()
+        self._changed()
+
+    def hide_mean(self) -> None:
+        """Take the mean spectrum off the plot."""
+        if self.mean is not None:
+            self._remove(self.mean.nodes())
+            self.mean = None
+        if self.chart is not None:
+            self._sync_chart()
+        self._changed()
+
+    @property
+    def mean_shown(self) -> bool:
+        return self.mean is not None and slicer.mrmlScene.IsNodePresent(self.mean.series)
+
+    def set_normalization(self, method: str | None) -> None:
+        """Show every spectrum raw (``None``) or normalised on its own (``"tic"`` …)."""
+        self.normalization = method or None
+        for series in self._series():
+            series.render(self.normalization)
+        if self.chart is not None:
+            self._sync_chart()
+
+    def set_marker(self, mz: float | None) -> None:
+        """Mark the m/z of the ion image on the plot (``None`` removes the mark)."""
+        self.marker_mz = mz
+        if mz is None and self.marker is not None:
+            self._remove(self.marker.nodes())
+            self.marker = None
+        if self.chart is not None:
+            self._sync_chart()
+
+    def pick_mz(self, mz: float) -> None:
+        if self.on_pick is not None and (self.probes or self.mean is not None):
+            self.on_pick(mz)
+
+    def _changed(self) -> None:
+        if self.on_change is not None:
+            self.on_change()
 
     def set_markers_visible(self, on: bool) -> None:
         for p in self.probes:
             d = p.marker.GetDisplayNode()
             if d is not None:
                 d.SetVisibility(on)
+
+
+NORMALIZATION_LABELS = {"tic": "TIC", "rms": "RMS", "max": "Max"}
+
+
+class SpectrumHeader(qt.QWidget):
+    """Thin bar above the plot: normalisation, mean spectrum, clearing and zoom.
+
+    Parameters
+    ----------
+    controller : ImzDeskWidget
+        Provides ``set_spectrum_normalization``, ``set_mean_visible``,
+        ``clear_probes``, ``reset_spectrum_zoom`` and ``set_spectrum_visible``.
+    """
+
+    def __init__(self, controller) -> None:
+        from .icons import icon
+        from .style import ACCENT, flat_button, muted
+
+        qt.QWidget.__init__(self)
+        self.objectName = "SpectrumHeader"
+        self.c = controller
+        lay = qt.QHBoxLayout(self)
+        lay.setContentsMargins(8, 2, 4, 2)
+        lay.setSpacing(4)
+        title = qt.QLabel(_("Spectrum"))
+        f = qt.QFont(title.font)
+        f.setBold(True)
+        title.setFont(f)
+        lay.addWidget(title)
+        self.hint = muted(
+            _("Drag to zoom · double-click for all · click for the ion image"), wrap=False
+        )
+        lay.addWidget(self.hint)
+        lay.addStretch(1)
+
+        self.norm_button = qt.QToolButton()
+        self.norm_button.objectName = "Flat"
+        self.norm_button.checkable = True
+        self.norm_button.autoRaise = True
+        self.norm_button.setIcon(icon("scaling", active=ACCENT))
+        self.norm_button.toolButtonStyle = qt.Qt.ToolButtonTextBesideIcon
+        self.norm_button.popupMode = qt.QToolButton.MenuButtonPopup
+        self.norm_button.toolTip = _("Normalise each spectrum on its own, as the models see them")
+        menu = qt.QMenu(self.norm_button)
+        group = qt.QActionGroup(menu)
+        self.norm_actions = {}
+        for key, label in NORMALIZATION_LABELS.items():
+            a = menu.addAction(label)
+            a.checkable = True
+            a.setData(key)
+            group.addAction(a)
+            a.connect("triggered()", lambda key=key: self._pick_norm(key))
+            self.norm_actions[key] = a
+        self.norm_button.setMenu(menu)
+        self.norm_button.connect("toggled(bool)", self._on_norm_toggled)
+        lay.addWidget(self.norm_button)
+
+        self.mean_button = flat_button("sigma", _("Show the mean spectrum"), checkable=True)
+        self.mean_button.text = _("Mean")
+        self.mean_button.toolButtonStyle = qt.Qt.ToolButtonTextBesideIcon
+        self.mean_button.connect("toggled(bool)", lambda on: self.c.set_mean_visible(on))
+        lay.addWidget(self.mean_button)
+        self.clear_button = flat_button("eraser", _("Clear the picked pixels"))
+        self.clear_button.connect("clicked()", lambda: self.c.clear_probes())
+        lay.addWidget(self.clear_button)
+        self.zoom_button = flat_button("maximize", _("Show the whole spectrum (double-click)"))
+        self.zoom_button.connect("clicked()", lambda: self.c.reset_spectrum_zoom())
+        lay.addWidget(self.zoom_button)
+        self.close_button = flat_button("x", _("Hide the plot (S)"))
+        self.close_button.connect("clicked()", lambda: self.c.set_spectrum_visible(False))
+        lay.addWidget(self.close_button)
+        self.method = "tic"
+        self.sync(None, False)
+
+    def _on_norm_toggled(self, on: bool) -> None:
+        self.c.set_spectrum_normalization(self.method if on else None)
+
+    def _pick_norm(self, key: str) -> None:
+        self.method = key
+        if self.norm_button.checked:
+            self.c.set_spectrum_normalization(key)
+        else:
+            self.norm_button.checked = True  # emits toggled
+
+    def sync(self, normalization: str | None, mean: bool) -> None:
+        """Show the current state without emitting anything."""
+        if normalization:
+            self.method = normalization
+        for w in (self.norm_button, self.mean_button):
+            w.blockSignals(True)
+        self.norm_button.checked = bool(normalization)
+        self.norm_button.text = (
+            _("Normalised · {m}").format(m=NORMALIZATION_LABELS.get(self.method, self.method))
+            if normalization
+            else _("Raw")
+        )
+        for key, a in self.norm_actions.items():
+            a.checked = key == self.method
+        self.mean_button.checked = mean
+        for w in (self.norm_button, self.mean_button):
+            w.blockSignals(False)

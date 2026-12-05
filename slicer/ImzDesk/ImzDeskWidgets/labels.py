@@ -32,6 +32,22 @@ PALETTE = [
 ]
 
 
+class _MenuFilter(qt.QObject):
+    """Replaces the class table's own context menu (Slicer's, with items such as
+    "Jump slices" that make no sense here) with ours."""
+
+    def __init__(self, view, on_menu) -> None:
+        qt.QObject.__init__(self, view)
+        self.view = view
+        self.on_menu = on_menu
+
+    def eventFilter(self, obj, event):
+        if event.type() == qt.QEvent.ContextMenu:
+            self.on_menu(event.pos(), event.globalPos())
+            return True
+        return False
+
+
 class LabelsPage(Page):
     """Classes (segments) of the open image and the options of the active tool."""
 
@@ -88,8 +104,15 @@ class LabelsPage(Page):
                 view = table.findChild("QTableView")
                 if view is not None:
                     view.horizontalHeader().hide()
+        self._table_view = None
         self.table = table
         self._flatten_editor_layout()
+        self._menu_filter = None
+        view = table.findChild("QTableView") if table is not None else None
+        if view is not None:
+            self._menu_filter = _MenuFilter(view, self._on_table_menu)
+            view.viewport().installEventFilter(self._menu_filter)
+            self._table_view = view
         help_browser = self.editor.findChild("QWidget", "EffectHelpBrowser")
         if help_browser is not None:
             help_browser.visible = False
@@ -247,8 +270,9 @@ class LabelsPage(Page):
         e = self.editor.activeEffect()
         if e is not None and effect in ("Paint", "Erase"):
             e.setParameter("BrushSphere", 0)
-            # pixel mode paints whole pixels, but Slicer's Erase does nothing in it
-            e.setParameter("BrushPixelMode", int(effect == "Paint"))
+            # pixel mode paints single voxels whatever the size (and Erase ignores it);
+            # a round brush covers the MSI pixels whose centres fall inside it
+            e.setParameter("BrushPixelMode", 0)
             if effect == "Erase":
                 e.setParameter("EraseAllSegments", 1)  # clear whatever class is there
             self._on_brush(self.brush_slider.value)
@@ -269,9 +293,14 @@ class LabelsPage(Page):
         logic = self.c.logic
         if e is None or e.name not in ("Paint", "Erase") or logic is None or logic.image is None:
             return
-        sx, sy = logic.spacing_mm(logic.image.mpp)
+        # the diameter is in MSI pixels (along the finer axis when they are not square)
+        pixel = min(logic.spacing_mm(logic.image.mpp))
         e.setParameter("BrushDiameterIsRelative", 0)
-        e.setParameter("BrushAbsoluteDiameter", float(value * min(sx, sy)))
+        for name in ("BrushMinimumAbsoluteDiameter", "BrushAbsoluteMinimumDiameter"):
+            e.setParameter(name, float(pixel * 0.5))
+        for name in ("BrushMaximumAbsoluteDiameter", "BrushAbsoluteMaximumDiameter"):
+            e.setParameter(name, float(pixel * 200))
+        e.setParameter("BrushAbsoluteDiameter", float(value * pixel))
 
     def undo(self) -> None:
         """Undo the last label edit (the editor's own, hidden, button does it reliably)."""
@@ -354,6 +383,84 @@ class LabelsPage(Page):
         sid = seg.AddEmptySegment("", name.strip(), hex_to_rgb(color))
         self.editor.setCurrentSegmentID(sid)
         self.fit_table()
+        self.c.labels_modified()
+
+    def _on_table_menu(self, pos, global_pos) -> None:
+        from .icons import icon
+
+        node = self.c.logic.segmentation_node if self.c.logic else None
+        view = self._table_view
+        index = view.indexAt(pos)
+        if node is None or not index.isValid():
+            return
+        view.selectRow(index.row())
+        sid = self.editor.currentSegmentID()
+        if not sid:
+            return
+        seg = node.GetSegmentation()
+        n, i = seg.GetNumberOfSegments(), seg.GetSegmentIndex(sid)
+        menu = qt.QMenu(view)
+        menu.addAction(icon("pencil"), _("Rename…"), lambda: self._rename(sid))
+        menu.addAction(icon("palette"), _("Change colour…"), lambda: self._recolor(sid))
+        menu.addSeparator()
+        up = menu.addAction(icon("chevron-up"), _("Move up"), lambda: self.move_class(-1))
+        up.enabled = i > 0
+        down = menu.addAction(icon("chevron-down"), _("Move down"), lambda: self.move_class(1))
+        down.enabled = i < n - 1
+        menu.addSeparator()
+        menu.addAction(icon("eye"), _("Show only this class"), lambda: self._show_only(sid))
+        menu.addAction(_("Show all classes"), lambda: self._show_only(None))
+        menu.addSeparator()
+        menu.addAction(icon("eraser"), _("Clear its labels"), lambda: self._clear(sid))
+        menu.addAction(icon("trash-2"), _("Remove from this image"), self._on_remove)
+        menu.exec_(global_pos)
+
+    def _segment(self, sid: str):
+        node = self.c.logic.segmentation_node if self.c.logic else None
+        return node.GetSegmentation().GetSegment(sid) if node is not None else None
+
+    def _rename(self, sid: str) -> None:
+        segment = self._segment(sid)
+        if segment is None:
+            return
+        name = ask_text(_("Rename class"), _("Name:"), segment.GetName())
+        if name and name.strip() and name.strip() != segment.GetName():
+            segment.SetName(name.strip())
+            self.c.labels_modified()
+
+    def _recolor(self, sid: str) -> None:
+        segment = self._segment(sid)
+        if segment is None:
+            return
+        r, g, b = segment.GetColor()
+        color = qt.QColorDialog.getColor(qt.QColor.fromRgbF(r, g, b), self, _("Class colour"))
+        if color.isValid():
+            segment.SetColor(color.redF(), color.greenF(), color.blueF())
+            self.c.labels_modified()
+
+    def _show_only(self, sid: str | None) -> None:
+        node = self.c.logic.segmentation_node if self.c.logic else None
+        if node is None or node.GetDisplayNode() is None:
+            return
+        display, seg = node.GetDisplayNode(), node.GetSegmentation()
+        for k in range(seg.GetNumberOfSegments()):
+            other = seg.GetNthSegmentID(k)
+            display.SetSegmentVisibility(other, sid is None or other == sid)
+
+    def _clear(self, sid: str) -> None:
+        segment = self._segment(sid)
+        if segment is None or not slicer.util.confirmOkCancelDisplay(
+            _("Clear every {name} label on this image?").format(name=segment.GetName())
+        ):
+            return
+        import numpy as np
+
+        logic = self.c.logic
+        self.editor.saveStateForUndo()
+        empty = np.zeros((1, *logic.image.shape), np.uint8)
+        slicer.util.updateSegmentBinaryLabelmapFromArray(
+            empty, logic.segmentation_node, sid, logic.volume_node
+        )
         self.c.labels_modified()
 
     def _on_remove(self) -> None:

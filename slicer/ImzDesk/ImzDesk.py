@@ -112,7 +112,8 @@ SHORTCUTS = [
     (
         _("Tools"),
         [
-            ("V", _("Navigate: drag to pan, scroll to zoom, click for a spectrum")),
+            ("V", _("Navigate: drag to pan, scroll to zoom")),
+            ("P", _("Probe: click a pixel for its spectrum, Shift-click to compare")),
             ("C", _("Crop")),
             ("B", _("Brush")),
             ("E", _("Eraser")),
@@ -128,7 +129,7 @@ SHORTCUTS = [
             ("← / →", _("Previous / next image")),
             ("F", _("Fit the image to the view")),
             ("S", _("Spectrum plot")),
-            ("Shift+click", _("Compare up to eight spectra")),
+            ("Click on the plot", _("Ion image at that m/z")),
             ("Ctrl+O", _("Open a workspace")),
         ],
     ),
@@ -170,6 +171,7 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.browser = None
         self.inspector = None
         self.display_page = self.labels_page = self.optical_page = None
+        self.spectrum_header = None
         self.metadata_page = self.setup_page = self.dashboard = None
         self.interaction = None
         self.mode = "images"
@@ -287,6 +289,16 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.layout.addWidget(self.inspector, 1)
         self.dashboard = Dashboard(self)
         self.dashboard.styleSheet = css
+        from ImzDeskWidgets.spectrum import NORMALIZATION_LABELS, SpectrumHeader
+
+        self.spectrum_header = SpectrumHeader(self)
+        self.spectrum_header.styleSheet = css
+        norm = setting("SpectrumNormalization", "")
+        spectrum = self.logic.spectrum
+        spectrum.normalization = norm if norm in NORMALIZATION_LABELS else None
+        spectrum.header = self.spectrum_header
+        spectrum.on_pick = self.show_ion_at
+        spectrum.on_change = self._sync_spectrum_controls
         self.display_page.fill_colormaps()
         self.display_page.set_colormap(self.colormap)
         self.optical_page.opacity.value = self.opacity
@@ -557,6 +569,8 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if not self.has_image():
             return
         self.display_page.set_mode(mode)
+        if mode != "ion":
+            self.logic.spectrum.set_marker(None)
         if mode == "tic":
             self.logic.show_tic()
         elif mode == "ion":
@@ -590,6 +604,7 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
 
         def done(values) -> None:
             logic.show_scalar(values, f"m/z {mz:g} ± {tol:g}")
+            logic.spectrum.set_marker(mz)
 
         self._submit("display", _("Ion image at m/z {mz:g}…").format(mz=mz), work, done)
 
@@ -628,9 +643,20 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.sync()
 
     def show_mean_spectrum(self) -> None:
+        self.set_mean_visible(True)
+
+    def set_mean_visible(self, on: bool) -> None:
+        """Plot the mean of every spectrum (computed once per image), or take it off."""
         if not self.has_image():
+            self._sync_spectrum_controls()
             return
         logic = self.logic
+        if not on:
+            logic.spectrum.hide_mean()
+            return
+        if logic.spectrum.mean_shown:
+            self._sync_spectrum_controls()
+            return
 
         def work(job):
             return logic.mean_spectrum(lambda f: job.report(f, _("Mean spectrum")))
@@ -640,6 +666,40 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             logic.spectrum.show_mean(*result)
 
         self._submit("mean", _("Mean spectrum…"), work, done)
+
+    def set_spectrum_normalization(self, method: str | None) -> None:
+        """Show spectra raw (``None``) or each normalised on its own (``"tic"`` …)."""
+        from ImzDeskWidgets.common import set_setting
+
+        set_setting("SpectrumNormalization", method or "")
+        self.logic.spectrum.set_normalization(method)
+        self._sync_spectrum_controls()
+
+    def reset_spectrum_zoom(self) -> None:
+        self.logic.spectrum.reset_zoom()
+
+    def show_ion_at(self, mz: float) -> None:
+        """Show the ion image at ``mz`` (a click on the spectrum plot)."""
+        if not self.has_image():
+            return
+        spin = self.display_page.ion_mz
+        spin.blockSignals(True)
+        spin.value = round(float(mz), spin.decimals)
+        spin.blockSignals(False)
+        self.show_ion()
+
+    def _sync_spectrum_controls(self) -> None:
+        if self.logic is None:
+            return
+        spectrum = self.logic.spectrum
+        shown = spectrum.mean_shown
+        if self.spectrum_header is not None:
+            self.spectrum_header.sync(spectrum.normalization, shown)
+        if self.display_page is not None:
+            b = self.display_page.mean_button
+            b.blockSignals(True)
+            b.checked = shown
+            b.blockSignals(False)
 
     def clear_probes(self) -> None:
         if self.logic is not None:
@@ -667,6 +727,8 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         elif tool == "crop" and previous != "crop":
             self.logic.edit_crop()
             self.inspector.show_page("display")
+        elif tool == "probe" and not self.spectrum_visible:
+            self.set_spectrum_visible(True)
         elif tool == "landmark":
             if self.layout_mode != "split":
                 self.set_layout_mode("split")
@@ -674,7 +736,7 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.optical_page.set_placing(tool == "landmark")
         if self.interaction is not None:
             self.interaction.set_pan(tool not in PAINT_TOOLS)
-            self.interaction.click_enabled = tool in ("navigate", "landmark")
+            self.interaction.click_enabled = tool in ("probe", "landmark")
         self.sync()
 
     def _finish_crop(self, apply: bool) -> None:
@@ -809,7 +871,9 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             yellow = self._composite("Yellow")
             if yellow is not None:
                 yellow.SetBackgroundVolumeID(logic.optical.registered.GetID())
-                yellow.SetForegroundVolumeID(None)
+                if not logic.optical.zoom.active:
+                    yellow.SetForegroundVolumeID(None)
+                logic.optical.zoom.schedule()
                 yellow.SetLabelVolumeID(None)
         self._update_landmark_visibility()
         if self.shell is not None and self.shell.active:
@@ -859,7 +923,7 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if self.tool == "landmark":
             self.logic.optical.add_point(view, ras)
             return
-        if self.tool != "navigate" or view != "Red":
+        if self.tool != "probe" or view != "Red":
             return
         yx = self.logic.ras_to_pixel(ras)
         if yx is None:
@@ -1507,7 +1571,7 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
         node = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode", name)
         node.CreateDefaultDisplayNodes()
         node.SetReferenceImageGeometryParameterFromVolumeNode(self.volume_node)
-        node.GetDisplayNode().SetOpacity2DFill(self.label_opacity)
+        self._apply_label_opacity(node.GetDisplayNode())
         # labels belong to the MSI: keep them out of the optical (yellow) view
         from ImzDeskWidgets.views import slice_node_id
 
@@ -1602,11 +1666,15 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
         return True
 
     def set_label_opacity(self, opacity: float) -> None:
-        """Opacity of the painted labels' fill (their outline stays opaque)."""
+        """Opacity of the painted labels, fill and outline."""
         self.label_opacity = float(opacity)
         node = self.segmentation_node
         if node is not None and node.GetDisplayNode() is not None:
-            node.GetDisplayNode().SetOpacity2DFill(self.label_opacity)
+            self._apply_label_opacity(node.GetDisplayNode())
+
+    def _apply_label_opacity(self, display) -> None:
+        display.SetOpacity2DFill(self.label_opacity)
+        display.SetOpacity2DOutline(self.label_opacity)
 
     def has_unsaved_labels(self) -> bool:
         if self.image is None or self.segmentation_node is None:
@@ -2026,10 +2094,30 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         from ImzDeskLib.geometry import spacing_mm, yx_to_ras
 
         r, a, _1 = yx_to_ras(spacing_mm(widget.logic.image.mpp)) @ [2, 3, 1]
+        widget._on_click("Red", (r, a, 0.0), False)  # navigate: clicks do not probe
+        self.assertEqual(widget.logic.spectrum.probes, [])
+        widget.set_tool("probe")
         widget._on_click("Red", (r, a, 0.0), False)
         r, a, _1 = yx_to_ras(spacing_mm(widget.logic.image.mpp)) @ [4, 5, 1]
         widget._on_click("Red", (r, a, 0.0), True)
         self.assertEqual([(p.y, p.x) for p in widget.logic.spectrum.probes], [(2, 3), (4, 5)])
+        self.assertTrue(widget.display_page.mean_button.checked)
+        # normalised spectra: each divided by its own total
+        widget.set_spectrum_normalization("tic")
+        series = widget.logic.spectrum.probes[0].spectrum
+        self.assertAlmostEqual(float(series.intensity.sum()), 1.0, places=4)
+        widget.set_spectrum_normalization(None)
+        self.assertGreater(float(series.intensity.sum()), 1.0)
+        # a click on the plot shows the ion image at that m/z
+        widget.show_ion_at(200.0)
+        self._wait(widget)
+        self.assertEqual(widget.display_page.mode.value, "ion")
+        self.assertEqual(widget.logic.spectrum.marker_mz, 200.0)
+        widget.set_display("tic")
+        self.assertIsNone(widget.logic.spectrum.marker_mz)
+        widget.set_mean_visible(False)
+        self.assertFalse(widget.display_page.mean_button.checked)
+        widget.set_tool("navigate")
         self.assertEqual(widget.logic.pixel_value(2, 3), f"TIC {1 + 10 * 2 + 3 + 50:.4g}")
 
         # labels and metadata are saved automatically

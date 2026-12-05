@@ -75,6 +75,8 @@ def stylesheet() -> str:
         border-radius: 5px; padding: 6px 12px; font-weight: 600; }}
     QPushButton#Primary:disabled {{ background: rgba(79,107,237,0.35); }}
     QPushButton#Primary:hover {{ background: #6079F0; }}
+    QPushButton:checked:!pressed {{ background: {ACCENT_SOFT}; color: {ACCENT};
+        border: 1px solid {ACCENT}; border-radius: 4px; padding: 4px 8px; }}
 
     QTreeWidget#ImageTree {{ border: none; }}
     QTreeWidget#ImageTree::item {{ padding: 3px 0; }}
@@ -194,6 +196,8 @@ class Segmented(qt.QWidget):
                     qt.Qt.ToolButtonTextBesideIcon if label else qt.Qt.ToolButtonIconOnly
                 )
             b.setSizePolicy(qt.QSizePolicy.Expanding, qt.QSizePolicy.Fixed)
+            # no focus on click: arrow keys would otherwise step through the options
+            b.setFocusPolicy(qt.Qt.TabFocus)
             if i == 0:
                 b.setProperty("pos", "first")
             if i == len(options) - 1:

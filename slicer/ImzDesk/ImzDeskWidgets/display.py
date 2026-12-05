@@ -116,11 +116,17 @@ class DisplayPage(Page):
         self.spectrum_button = button(_("Show plot"), "chart-line", _("Show the spectrum plot (S)"))
         self.spectrum_button.checkable = True
         self.mean_button = button(_("Mean spectrum"), "sigma", _("Plot the mean of every spectrum"))
+        self.mean_button.checkable = True
         row.addWidget(self.spectrum_button)
         row.addWidget(self.mean_button)
         b.addLayout(row)
         b.addWidget(
-            hint(_("Click a pixel to plot its spectrum; Shift-click to compare up to eight."))
+            hint(
+                _(
+                    "With the Probe tool (P), click a pixel to plot its spectrum; "
+                    "Shift-click to compare up to eight. Click the plot for an ion image."
+                )
+            )
         )
 
         # crop -----------------------------------------------------------------------------
@@ -139,10 +145,10 @@ class DisplayPage(Page):
 
         self.cmap_combo.connect("currentIndexChanged(int)", self._on_cmap)
         self.contrast.connect("valuesChanged(double,double)", self._on_contrast)
-        self.ion_mz.connect("valueChanged(double)", lambda v: self.c.show_ion())
-        self.ion_tol.connect("valueChanged(double)", lambda v: self.c.show_ion())
+        self.ion_mz.connect("valueChanged(double)", self._on_ion_changed)
+        self.ion_tol.connect("valueChanged(double)", self._on_ion_changed)
         self.spectrum_button.connect("toggled(bool)", self.c.set_spectrum_visible)
-        self.mean_button.connect("clicked()", self.c.show_mean_spectrum)
+        self.mean_button.connect("toggled(bool)", self.c.set_mean_visible)
         self.clear_probes_button.connect("clicked()", self.c.clear_probes)
         self.crop_button.connect("clicked()", lambda: self.c.set_tool("crop"))
         self.crop_reset.connect("clicked()", self.c.reset_crop)
@@ -230,6 +236,11 @@ class DisplayPage(Page):
         self.crop_reset.enabled = c is not None
 
     # -- events ------------------------------------------------------------------------------
+    def _on_ion_changed(self, value: float) -> None:
+        # only re-render while the ion image is shown; editing never switches the display
+        if self.mode.value == "ion":
+            self.c.show_ion()
+
     def _on_cmap(self, index: int) -> None:
         self.c.set_colormap(self.cmap_combo.itemData(index))
 

@@ -19,7 +19,14 @@ TOOLS = [
         _("Navigate"),
         "hand",
         "V",
-        _("Drag to pan, scroll to zoom, click a pixel to plot its spectrum"),
+        _("Drag to pan, scroll to zoom"),
+    ),
+    (
+        "probe",
+        _("Probe spectra"),
+        "crosshair",
+        "P",
+        _("Click a pixel to plot its spectrum; Shift-click to compare up to eight"),
     ),
     (
         "crop",
