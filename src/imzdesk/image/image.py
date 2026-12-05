@@ -199,7 +199,7 @@ class Image:
 
     @property
     def mode(self) -> Literal["continuous", "processed"]:
-        """ImzML storage mode: ``"continuous"`` (shared m/z axis) or ``"processed"``."""
+        """Storage mode: ``"continuous"`` (one shared m/z axis) or ``"processed"``."""
         return self.index.mode
 
     @property

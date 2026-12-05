@@ -1,0 +1,14 @@
+{
+  "name": "imzdesk-docs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "api": "cd .. && uv run python docs/scripts/gen_api.py",
+    "dev": "vitepress dev",
+    "build": "vitepress build",
+    "preview": "vitepress preview"
+  },
+  "devDependencies": {
+    "vitepress": "^1.6.3"
+  }
+}
