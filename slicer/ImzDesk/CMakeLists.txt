@@ -6,12 +6,29 @@ set(MODULE_PYTHON_SCRIPTS
   ${MODULE_NAME}.py
   ImzDeskLib/__init__.py
   ImzDeskLib/cache.py
+  ImzDeskLib/features.py
+  ImzDeskLib/geometry.py
+  ImzDeskLib/jobs.py
+  ImzDeskLib/metrics.py
+  ImzDeskLib/modeling.py
+  ImzDeskLib/processing.py
+  ImzDeskLib/registration.py
+  ImzDeskLib/wand.py
   ImzDeskLib/workspace.py
+  ImzDeskWidgets/__init__.py
+  ImzDeskWidgets/common.py
+  ImzDeskWidgets/modeling.py
+  ImzDeskWidgets/optical.py
+  ImzDeskWidgets/rgb.py
+  ImzDeskWidgets/spectrum.py
+  ImzDeskWidgets/views.py
+  ImzDeskEffects/MagicWand.py
   )
 
 set(MODULE_PYTHON_RESOURCES
   Resources/Icons/${MODULE_NAME}.png
   Resources/requirements.txt
+  ImzDeskEffects/MagicWand.png
   )
 
 #-----------------------------------------------------------------------------

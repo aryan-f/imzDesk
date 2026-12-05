@@ -13,7 +13,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from imzdesk import LabelClass
 from imzdesk.sidecar import SIDECAR_DIR, load_yaml, save_yaml
 
+from .features import ThumbnailSpec
+
 log = logging.getLogger(__name__)
+
+OPTICAL_SUFFIXES = (
+    ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp",
+    ".ndpi", ".svs", ".mrxs", ".scn", ".vms", ".bif", ".svslide",
+)  # fmt: skip
 
 DEFAULT_CLASSES = [
     LabelClass(id=1, name="Background", color="#999999"),
@@ -32,6 +39,7 @@ class WorkspaceSettings(BaseModel):
 
     classes: list[LabelClass] = Field(default_factory=lambda: list(DEFAULT_CLASSES))
     metadata_fields: list[str] = Field(default_factory=list)
+    thumbnail: ThumbnailSpec = Field(default_factory=ThumbnailSpec)
 
     @field_validator("classes")
     @classmethod
@@ -82,6 +90,24 @@ class ImageEntry:
     def has_sidecar(self, suffix: str) -> bool:
         """Whether ``.imzDesk/<stem>.<suffix>`` exists."""
         return (self.path.parent / SIDECAR_DIR / f"{self.path.stem}.{suffix}").exists()
+
+    def optical_candidates(self) -> list[Path]:
+        """Files next to the image that could be its optical image, best guesses first.
+
+        Files whose name starts with the image's stem come first.
+        """
+        stem = self.path.stem.lower()
+        found = []
+        try:
+            children = list(self.path.parent.iterdir())
+        except OSError:
+            return []
+        for p in children:
+            name = p.name.lower()
+            if name.startswith(".") or not name.endswith(OPTICAL_SUFFIXES) or not p.is_file():
+                continue
+            found.append(p)
+        return sorted(found, key=lambda p: (not p.name.lower().startswith(stem), p.name.lower()))
 
 
 class Workspace:
