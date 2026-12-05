@@ -8,20 +8,25 @@ alongside, so they can be read with
 
 ## Classes
 
-The *Labels* page lists the classes of the open image: its own plus the
-workspace's. **+** adds a class, **−** removes the selected one from the image.
-Double-click a name to rename it, or its colour to change it; keys **1**–**9**
-pick a class. New classes are added to the workspace when the labels are saved.
-Renaming a class changes the saved image and the workspace's list, not other
-images already labeled with the old name.
+The *Labels* page lists the classes of the open image: the workspace's, in the
+workspace's order, plus any only this image has. **+** adds a class, **−**
+removes the selected one from the image. Double-click a name to rename it, or
+its colour to change it; keys **1**–**9** pick a class. The arrow buttons (or
+**Alt+↑** / **Alt+↓**) move the selected class up or down, for every image of
+the workspace. New classes are added to the workspace when the labels are
+saved. Renaming a class changes the saved image and the workspace's list, not
+other images already labeled with the old name.
+
+**Opacity** sets how strongly the labels cover the image (their outlines stay
+visible); it is remembered between sessions.
 
 ## Painting
 
 Pick a tool in the tool bar:
 
 - **Brush** (**B**) paints the selected class, **Eraser** (**E**) clears
-  labels. The brush size is set in pixels on the *Labels* page, or with **[**
-  and **]**.
+  labels of any class. The brush size is set in pixels on the *Labels* page, or
+  with **[** and **]**.
 - **Magic wand** (**W**), below.
 
 *Paint over other classes* (**O**) decides whether painting replaces other
@@ -36,10 +41,13 @@ button, or switch back to *Navigate* (**V** or **Esc**).
 Click a pixel to add every similar pixel to the selected class; hold
 **Shift** to remove them instead.
 
+- **Rendered image** (the default) compares what the view shows: the TIC or
+  ion image within its contrast setting, or the false-RGB colour. Different
+  renderings delineate different structures, so pick the one that separates
+  what you are labeling. The tolerance is a fraction of the shown range.
 - **Spectra** compares pixels by the cosine similarity of their spectra binned
-  into 1-Da bins. 1 selects identical spectra only; 0.9 is a good start.
-- **Display** compares the values shown in the view (TIC, ion image or
-  false-RGB colour). The tolerance is a fraction of their range.
+  into 1-Da bins. 1 selects identical spectra only; 0.9 is a good start. The
+  binning is computed once per image (and cached).
 
 With **Contiguous** ticked only pixels connected to the clicked one are
 selected (a flood fill); **Connect diagonal neighbours** also follows

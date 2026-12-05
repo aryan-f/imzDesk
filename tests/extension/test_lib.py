@@ -3,7 +3,13 @@ import os
 import numpy as np
 import pytest
 from ImzDeskLib.cache import ImageCache, fingerprint, open_image, tic_values
-from ImzDeskLib.workspace import DEFAULT_CLASSES, Workspace, WorkspaceSettings, merge_classes
+from ImzDeskLib.workspace import (
+    DEFAULT_CLASSES,
+    Workspace,
+    WorkspaceSettings,
+    merge_classes,
+    reorder_classes,
+)
 
 from imzdesk import LabelClass
 
@@ -41,10 +47,21 @@ def test_settings_roundtrip_keeps_unknown_keys(tmp_path):
 
 
 def test_merge_classes_prefers_the_image():
-    image = [LabelClass(id=2, name="Tumour")]
+    image = [LabelClass(id=9, name="Necrosis"), LabelClass(id=2, name="Tumour")]
     workspace = [LabelClass(id=1, name="Background"), LabelClass(id=2, name="Positive")]
     merged = merge_classes(image, workspace, {0, 2, 7})
-    assert [(c.id, c.name) for c in merged] == [(2, "Tumour"), (1, "Background"), (7, "Class 7")]
+    assert [(c.id, c.name) for c in merged] == [
+        (1, "Background"),
+        (2, "Tumour"),
+        (9, "Necrosis"),
+        (7, "Class 7"),
+    ]
+
+
+def test_reorder_classes():
+    classes = [LabelClass(id=i, name=str(i)) for i in (1, 2, 3, 4)]
+    assert [c.id for c in reorder_classes(classes, [3, 1, 3, 8])] == [3, 1, 2, 4]
+    assert reorder_classes(classes, []) == classes
 
 
 def test_settings_full():

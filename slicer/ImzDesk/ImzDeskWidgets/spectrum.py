@@ -1,14 +1,22 @@
 """Spectrum plot: the spectra of picked pixels (up to eight, each in its own
-colour with a matching marker on the image) and the mean spectrum."""
+colour with a matching marker on the image) and the mean spectrum.
+
+The plot zooms along m/z only, with the intensity axis fitted to what is visible:
+drag across a range to zoom to it, scroll to zoom at the cursor, drag with the
+middle button to pan, double-click to see the whole spectrum.
+"""
 
 from __future__ import annotations
 
 import numpy as np
+import qt
+import vtk
 from slicer.i18n import tr as _
 
 import slicer
 
 from .style import SERIES
+from .viewer import style_marker
 from .views import slice_node_id
 
 MAX_PROBES = len(SERIES)
@@ -36,10 +44,20 @@ class _Series:
         self.series.SetLineStyle(slicer.vtkMRMLPlotSeriesNode.LineStyleSolid)
         self.series.SetLineWidth(1)
         self.series.SetColor(*_rgb(color))
+        self.mz = np.zeros(0)
+        self.intensity = np.zeros(0)
+
+    def peak(self, lo: float, hi: float) -> float:
+        """Highest intensity with m/z in ``[lo, hi]``."""
+        a = int(np.searchsorted(self.mz, lo, side="left"))
+        b = int(np.searchsorted(self.mz, hi, side="right"))
+        return float(self.intensity[a:b].max()) if b > a else 0.0
 
     def set(self, mz, intensity, spectrum_type: str) -> None:
         mz = np.asarray(mz, dtype=np.float64)
         intensity = np.asarray(intensity, dtype=np.float64)
+        order = np.argsort(mz, kind="stable")
+        self.mz, self.intensity = mz[order], intensity[order]
         if spectrum_type == "centroid" and mz.size:
             # draw each peak as a stick from zero
             mz = np.repeat(mz, 3)
@@ -52,6 +70,117 @@ class _Series:
 
     def nodes(self):
         return (self.series, self.table)
+
+
+class _PlotFilter(qt.QObject):
+    """Mouse handling of the plot view: zoom and pan along m/z only."""
+
+    def __init__(self, view, owner) -> None:
+        qt.QObject.__init__(self, view)
+        self.view = view
+        self.owner = owner
+        self.band = None
+        self.press_x = None
+        self.pan_x = None
+        self.pan_range = None
+
+    # pixel <-> m/z through the chart's bottom axis
+    def _axis(self):
+        chart = self.view.chart()
+        return chart.GetAxis(vtk.vtkAxis.BOTTOM) if chart is not None else None
+
+    def _ratio(self) -> float:
+        return self.view.devicePixelRatioF() if hasattr(self.view, "devicePixelRatioF") else 1.0
+
+    def _plot_span(self) -> tuple[float, float] | None:
+        axis = self._axis()
+        if axis is None:
+            return None
+        r = self._ratio()
+        x1, x2 = axis.GetPoint1()[0] / r, axis.GetPoint2()[0] / r
+        return (x1, x2) if x2 - x1 > 1 else None
+
+    def mz_at(self, px: float) -> float | None:
+        axis, span = self._axis(), self._plot_span()
+        if axis is None or span is None:
+            return None
+        lo, hi = axis.GetMinimum(), axis.GetMaximum()
+        return lo + (px - span[0]) / (span[1] - span[0]) * (hi - lo)
+
+    def _plot_rect(self):
+        axis = self._axis()
+        span = self._plot_span()
+        if axis is None or span is None:
+            return None
+        left = self.view.chart().GetAxis(vtk.vtkAxis.LEFT)
+        r = self._ratio()
+        h = self.view.height
+        top = h - left.GetPoint2()[1] / r
+        bottom = h - left.GetPoint1()[1] / r
+        return span[0], span[1], top, bottom
+
+    @staticmethod
+    def _x(event) -> float:
+        pos = event.position() if hasattr(event, "position") else event.localPos()
+        return pos.x()
+
+    def eventFilter(self, obj, event):
+        t = event.type()
+        if t == qt.QEvent.Wheel:
+            delta = event.angleDelta().y()
+            mz = self.mz_at(self._x(event))
+            if delta and mz is not None:
+                self.owner.zoom_at(mz, 0.8 ** (delta / 120))
+            return True
+        if t == qt.QEvent.MouseButtonDblClick:
+            if event.button() == qt.Qt.LeftButton:
+                self.owner.reset_zoom()
+            return True
+        if t == qt.QEvent.MouseButtonPress:
+            if event.button() == qt.Qt.LeftButton:
+                rect = self._plot_rect()
+                if rect is None:
+                    return True
+                self.press_x = min(max(self._x(event), rect[0]), rect[1])
+                if self.band is None:
+                    self.band = qt.QRubberBand(qt.QRubberBand.Rectangle, self.view)
+                self.band.setGeometry(int(self.press_x), int(rect[2]), 1, int(rect[3] - rect[2]))
+                self.band.show()
+            elif event.button() in (qt.Qt.MiddleButton, qt.Qt.RightButton):
+                self.pan_x = self._x(event)
+                self.pan_range = self.owner.x_range()
+            return True
+        if t == qt.QEvent.MouseMove:
+            if self.press_x is not None and self.band is not None:
+                rect = self._plot_rect()
+                if rect is not None:
+                    x = min(max(self._x(event), rect[0]), rect[1])
+                    a, b = sorted((self.press_x, x))
+                    self.band.setGeometry(
+                        int(a), int(rect[2]), max(1, int(b - a)), int(rect[3] - rect[2])
+                    )
+                return True
+            if self.pan_x is not None and self.pan_range is not None:
+                span = self._plot_span()
+                if span is not None:
+                    lo, hi = self.pan_range
+                    shift = (self._x(event) - self.pan_x) / (span[1] - span[0]) * (hi - lo)
+                    self.owner.set_x_range(lo - shift, hi - shift)
+                return True
+            return False  # hover: let the plot show its tooltips
+        if t == qt.QEvent.MouseButtonRelease:
+            if self.press_x is not None:
+                start, self.press_x = self.press_x, None
+                if self.band is not None:
+                    self.band.hide()
+                end = self._x(event)
+                if abs(end - start) > 4:
+                    a, b = self.mz_at(min(start, end)), self.mz_at(max(start, end))
+                    if a is not None and b is not None:
+                        self.owner.set_x_range(a, b)
+            self.pan_x = self.pan_range = None
+            return True
+        return False
 
 
 class Probe:
@@ -69,10 +198,7 @@ class Probe:
         d = self.marker.GetDisplayNode()
         d.SetSelectedColor(*_rgb(color))
         d.SetColor(*_rgb(color))
-        d.SetGlyphType(slicer.vtkMRMLMarkupsDisplayNode.Cross2D)
-        d.SetGlyphScale(2.4)
-        d.SetTextScale(0)
-        d.SetPointLabelsVisibility(False)
+        style_marker(d, label=False, scale=2.6)
         red = slice_node_id("Red")
         if red:
             d.SetViewNodeIDs([red])
@@ -98,6 +224,8 @@ class SpectrumView:
         self.point = None
         self.placeholder: _Series | None = None
         self._number = 0
+        self._filters: dict[int, _PlotFilter] = {}
+        self.zoom: tuple[float, float] | None = None  # m/z range, None for everything
 
     @property
     def pixel(self) -> tuple[int, int] | None:
@@ -161,6 +289,68 @@ class SpectrumView:
             view = lm.plotWidget(0).mrmlPlotViewNode()
             if view.GetPlotChartNodeID() != self.chart.GetID():
                 view.SetPlotChartNodeID(self.chart.GetID())
+            plot = lm.plotWidget(0).plotView()
+            key = id(plot)
+            if key not in self._filters:
+                f = _PlotFilter(plot, self)
+                plot.installEventFilter(f)
+                self._filters[key] = f
+
+    # -- zoom ------------------------------------------------------------------------------
+    def _series(self) -> list[_Series]:
+        out = [p.spectrum for p in self.probes]
+        if self.mean is not None:
+            out.append(self.mean)
+        return out
+
+    def full_range(self) -> tuple[float, float]:
+        """m/z range of everything plotted (or of the image)."""
+        spans = [(s.mz[0], s.mz[-1]) for s in self._series() if s.mz.size]
+        if spans:
+            lo, hi = min(a for a, _b in spans), max(b for _a, b in spans)
+        elif self.logic.image is not None:
+            lo, hi = self.logic.image.mz_range
+        else:
+            lo, hi = 0.0, 1000.0
+        if hi <= lo:
+            hi = lo + 1.0
+        return float(lo), float(hi)
+
+    def x_range(self) -> tuple[float, float]:
+        return self.zoom if self.zoom is not None else self.full_range()
+
+    def set_x_range(self, lo: float, hi: float) -> None:
+        """Show m/z ``lo``–``hi`` (clamped to the data), fitting the intensity axis to it."""
+        full_lo, full_hi = self.full_range()
+        width = min(max(hi - lo, 1e-3), full_hi - full_lo)
+        lo = min(max(lo, full_lo), full_hi - width)
+        hi = lo + width
+        self.zoom = None if width >= (full_hi - full_lo) * 0.999 else (lo, hi)
+        self._apply_range()
+
+    def zoom_at(self, mz: float, factor: float) -> None:
+        """Zoom by ``factor`` (<1 zooms in) keeping ``mz`` under the cursor."""
+        lo, hi = self.x_range()
+        self.set_x_range(mz - (mz - lo) * factor, mz + (hi - mz) * factor)
+
+    def reset_zoom(self) -> None:
+        self.zoom = None
+        self._apply_range()
+
+    def _apply_range(self) -> None:
+        if self.chart is None or not slicer.mrmlScene.IsNodePresent(self.chart):
+            return
+        lo, hi = self.x_range()
+        series = self._series()
+        top = max((s.peak(lo, hi) for s in series), default=0.0)
+        if top <= 0:
+            top = 1.0
+        modifying = self.chart.StartModify()
+        self.chart.SetXAxisRangeAuto(False)
+        self.chart.SetYAxisRangeAuto(False)
+        self.chart.SetXAxisRange(lo, hi)
+        self.chart.SetYAxisRange(0.0, top * 1.05)
+        self.chart.EndModify(modifying)
 
     def _sync_chart(self) -> None:
         self._ensure_chart()
@@ -170,6 +360,12 @@ class SpectrumView:
         for p in self.probes:
             self.chart.AddAndObservePlotSeriesNodeID(p.spectrum.series.GetID())
         self._update_title()
+        if self.zoom is not None:
+            lo, hi = self.zoom
+            full_lo, full_hi = self.full_range()
+            if hi <= full_lo or lo >= full_hi:
+                self.zoom = None
+        self._apply_range()
 
     def ensure_point(self):
         """A markup point that plots the spectrum under it when placed (scripting aid)."""
@@ -216,6 +412,7 @@ class SpectrumView:
         self.chart = self.point = self.mean = self.placeholder = None
         self.probes = []
         self._number = 0
+        self.zoom = None
 
     def clear_probes(self) -> None:
         """Remove the picked pixels (the mean spectrum stays)."""

@@ -27,6 +27,7 @@ from .common import double_spin
 from .icons import icon
 from .inspector import Page
 from .style import Segmented, button, flat_button, form, hint, muted, section
+from .viewer import style_marker
 from .views import slice_node_id
 
 log = logging.getLogger(__name__)
@@ -48,6 +49,7 @@ class OpticalView:
         self.transform_node = None
         self.msi_points = None
         self.optical_points = None
+        self.points_visible = False
         self.level0_spacing: tuple[float, float] | None = None
         self.fit_mpp: tuple[float, float] | None = None
         self.stored_kind = "affine"
@@ -176,10 +178,8 @@ class OpticalView:
         display.SetSelectedColor(*color)
         display.SetColor(*color)
         display.SetActiveColor(1.0, 1.0, 0.4)
-        display.SetGlyphType(slicer.vtkMRMLMarkupsDisplayNode.Circle2D)
-        display.SetGlyphScale(2.2)
-        display.SetTextScale(2.6)
-        display.SetPointLabelsVisibility(True)
+        style_marker(display, label=True)
+        display.SetVisibility(self.points_visible)
         view_id = slice_node_id(view)
         if view_id:
             display.SetViewNodeIDs([view_id])
@@ -302,6 +302,7 @@ class OpticalView:
                 node.RemoveAllControlPoints()
 
     def set_points_visible(self, on: bool) -> None:
+        self.points_visible = on
         for node in (self.msi_points, self.optical_points):
             if node is not None and node.GetDisplayNode() is not None:
                 node.GetDisplayNode().SetVisibility(on)

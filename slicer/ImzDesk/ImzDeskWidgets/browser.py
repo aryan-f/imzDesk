@@ -7,6 +7,7 @@ import os
 import qt
 from slicer.i18n import tr as _
 
+from .common import copy_text, reveal_path
 from .icons import icon, pixmap
 from .style import ACCENT, flat_button, muted
 
@@ -28,6 +29,7 @@ class ImageBrowser(qt.QWidget):
         self.objectName = "ImzDeskPanel"
         self.controller = controller
         self.entries = []
+        self.root = None
         self.items: dict[str, qt.QTreeWidgetItem] = {}
         self.current_id: str | None = None
         self._status_icons = {
@@ -78,6 +80,7 @@ class ImageBrowser(qt.QWidget):
         self.tree.header().setSectionResizeMode(1, qt.QHeaderView.ResizeToContents)
         self.tree.header().setSectionResizeMode(2, qt.QHeaderView.ResizeToContents)
         self.tree.setFocusPolicy(qt.Qt.StrongFocus)
+        self.tree.setContextMenuPolicy(qt.Qt.CustomContextMenu)
         lay.addWidget(self.tree, 1)
 
         self.empty = qt.QWidget()
@@ -100,12 +103,14 @@ class ImageBrowser(qt.QWidget):
         self.filter_edit.connect("textChanged(QString)", self.apply_filter)
         self.tree.connect("itemClicked(QTreeWidgetItem*,int)", self._on_item)
         self.tree.connect("itemActivated(QTreeWidgetItem*,int)", self._on_item)
+        self.tree.connect("customContextMenuRequested(QPoint)", self._on_context_menu)
         self.set_entries(None, [])
 
     # -- content -----------------------------------------------------------------------------
     def set_entries(self, root, entries) -> None:
         """Show ``entries`` (workspace image entries) of the workspace at ``root``."""
         self.entries = list(entries)
+        self.root = root
         has_ws = root is not None
         self.name_label.text = (
             os.path.basename(str(root).rstrip("/\\")) if has_ws else _("No workspace")
@@ -254,3 +259,31 @@ class ImageBrowser(qt.QWidget):
         entry = self.entries[int(idx)]
         if entry.id != self.current_id:
             self.controller.open_entry(entry)
+
+    # -- context menu ------------------------------------------------------------------------
+    def _on_context_menu(self, pos) -> None:
+        from pathlib import Path
+
+        item = self.tree.itemAt(pos)
+        if item is None or self.root is None:
+            return
+        menu = qt.QMenu(self.tree)
+        idx = item.data(0, ROLE_INDEX)
+        if idx is not None:
+            entry = self.entries[int(idx)]
+            path = Path(entry.path)
+            menu.addAction(icon("image"), _("Open"), lambda: self.controller.open_entry(entry))
+            menu.addSeparator()
+            menu.addAction(icon("copy"), _("Copy path"), lambda: copy_text(str(path)))
+            menu.addAction(_("Copy relative path"), lambda: copy_text(entry.id))
+            menu.addAction(_("Copy name"), lambda: copy_text(entry.name))
+            menu.addSeparator()
+            menu.addAction(icon("folder-open"), _("Show in folder"), lambda: reveal_path(path))
+        else:
+            folder = Path(self.root) / (item.data(0, ROLE_FOLDER) or "")
+            menu.addAction(icon("copy"), _("Copy path"), lambda: copy_text(str(folder)))
+            menu.addAction(icon("folder-open"), _("Open folder"), lambda: reveal_path(folder))
+            menu.addSeparator()
+            menu.addAction(_("Expand all"), self.tree.expandAll)
+            menu.addAction(_("Collapse all"), self.tree.collapseAll)
+        menu.exec_(self.tree.viewport().mapToGlobal(pos))

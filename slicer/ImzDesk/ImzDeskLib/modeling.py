@@ -196,7 +196,13 @@ class ExperimentResult:
         """Stored prediction raster of an image."""
         if self.directory is None:
             raise RuntimeError("result has not been saved")
-        return self.directory / "predictions" / f"{_file_id(image_id)}.npy"
+        path = self.directory / "predictions" / f"{_file_id(image_id)}.npy"
+        legacy = self.directory / "predictions" / f"{image_id}.npy"  # runs from earlier versions
+        return legacy if not path.exists() and legacy.is_file() else path
+
+    def has_prediction(self, image_id: str) -> bool:
+        """Whether a prediction raster is stored for an image."""
+        return self.directory is not None and self.prediction_path(image_id).is_file()
 
     def prediction(self, image_id: str) -> np.ndarray:
         """Predicted ``(h, w)`` uint8 label raster (``0`` where nothing was predicted)."""

@@ -195,18 +195,29 @@ def _walk(root: Path) -> Iterator[tuple[Path, list[str]]]:
 def merge_classes(
     image_classes: list[LabelClass], workspace_classes: list[LabelClass], used_ids: set[int]
 ) -> list[LabelClass]:
-    """Classes to show for one image.
+    """Classes to show for one image, in the workspace's order.
 
-    The image's own classes come first, since they describe its label file.
-    Workspace classes it does not have yet follow, then placeholders for ids
-    used in the raster but known to neither.
+    The image's own definitions (name, colour) win, since they describe its
+    label file. Workspace classes come in the workspace's order, then classes
+    only the image knows, then placeholders for ids used in the raster but
+    known to neither.
     """
-    out = list(image_classes)
+    mine = {c.id: c for c in image_classes}
+    out = [mine.get(c.id, c) for c in workspace_classes]
     have = {c.id for c in out}
-    for c in workspace_classes:
+    for c in image_classes:
         if c.id not in have:
             out.append(c)
             have.add(c.id)
     for i in sorted(set(used_ids) - have - {0}):
         out.append(LabelClass(id=i, name=f"Class {i}"))
     return out
+
+
+def reorder_classes(classes: list[LabelClass], order: list[int]) -> list[LabelClass]:
+    """``classes`` with the ids in ``order`` first, in that order; the rest follow
+    in their current order. Ids in ``order`` that are not in ``classes`` are skipped."""
+    by_id = {c.id: c for c in classes}
+    first = [by_id[i] for i in dict.fromkeys(order) if i in by_id]
+    taken = {c.id for c in first}
+    return first + [c for c in classes if c.id not in taken]

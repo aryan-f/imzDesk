@@ -12,7 +12,7 @@ from slicer.i18n import tr as _
 
 import slicer
 
-from .common import ask_text
+from .common import ask_text, set_setting, setting
 from .inspector import Page
 from .style import flat_button, hint, muted, section
 
@@ -42,7 +42,13 @@ class LabelsPage(Page):
 
         self.add_button = flat_button("plus", _("Add a class"))
         self.remove_button = flat_button("minus", _("Remove the selected class from this image"))
-        b.addWidget(section(_("Classes"), self.add_button, self.remove_button))
+        self.up_button = flat_button("chevron-up", _("Move the selected class up (Alt+Up)"))
+        self.down_button = flat_button("chevron-down", _("Move the selected class down (Alt+Down)"))
+        b.addWidget(
+            section(
+                _("Classes"), self.up_button, self.down_button, self.add_button, self.remove_button
+            )
+        )
         self.editor = slicer.qMRMLSegmentEditorWidget()
         self.editor.setMRMLScene(slicer.mrmlScene)
         self.editor.setSegmentationNodeSelectorVisible(False)
@@ -98,6 +104,16 @@ class LabelsPage(Page):
             )
         self.editor.enabled = False
         b.addWidget(self.editor)
+        opacity_row = qt.QHBoxLayout()
+        opacity_row.addWidget(qt.QLabel(_("Opacity")))
+        self.opacity_slider = qt.QSlider(qt.Qt.Horizontal)
+        self.opacity_slider.setRange(0, 100)
+        self.opacity_slider.toolTip = _("Opacity of the labels over the image")
+        self.opacity_value = qt.QLabel("")
+        self.opacity_value.setMinimumWidth(44)
+        opacity_row.addWidget(self.opacity_slider, 1)
+        opacity_row.addWidget(self.opacity_value)
+        b.addLayout(opacity_row)
 
         b.addSpacing(10)
         b.addWidget(section(_("Painting")))
@@ -124,6 +140,16 @@ class LabelsPage(Page):
         self.remove_button.connect("clicked()", self._on_remove)
         self.overwrite_check.connect("toggled(bool)", self._apply_overwrite)
         self.brush_slider.connect("valueChanged(int)", self._on_brush)
+        self.up_button.connect("clicked()", lambda: self.move_class(-1))
+        self.down_button.connect("clicked()", lambda: self.move_class(1))
+        opacity = setting("LabelOpacity", 50)
+        try:
+            opacity = int(opacity)
+        except (TypeError, ValueError):
+            opacity = 50
+        self.opacity_slider.value = max(0, min(100, opacity))
+        self._on_opacity(self.opacity_slider.value)
+        self.opacity_slider.connect("valueChanged(int)", self._on_opacity)
 
     # -- editor wiring -----------------------------------------------------------------------
     def ensure_editor_node(self) -> None:
@@ -221,7 +247,10 @@ class LabelsPage(Page):
         e = self.editor.activeEffect()
         if e is not None and effect in ("Paint", "Erase"):
             e.setParameter("BrushSphere", 0)
-            e.setParameter("BrushPixelMode", 1)
+            # pixel mode paints whole pixels, but Slicer's Erase does nothing in it
+            e.setParameter("BrushPixelMode", int(effect == "Paint"))
+            if effect == "Erase":
+                e.setParameter("EraseAllSegments", 1)  # clear whatever class is there
             self._on_brush(self.brush_slider.value)
         self.tool_hint.text = {
             "brush": _("Drag over the image to paint the selected class. [ and ] change the size."),
@@ -284,6 +313,29 @@ class LabelsPage(Page):
             slicer.util.showStatusMessage(_("Class: {name}").format(name=name), 1500)
 
     # -- classes -----------------------------------------------------------------------------
+    def move_class(self, delta: int) -> None:
+        """Move the selected class up (``-1``) or down (``1``)."""
+        logic = self.c.logic
+        sid = self.editor.currentSegmentID()
+        if logic is None or not sid:
+            return
+        if logic.move_class(sid, delta):
+            if self.table is not None:
+                # the table does not redraw moved rows' swatches: rebuild it
+                self.table.setSegmentationNode(None)
+                self.table.setSegmentationNode(logic.segmentation_node)
+            self.editor.setCurrentSegmentID(sid)
+            if self.table is not None:
+                self.table.setSelectedSegmentIDs([sid])
+            self.fit_table()
+            self.c.labels_modified()
+
+    def _on_opacity(self, value: int) -> None:
+        self.opacity_value.text = f"{value} %"
+        set_setting("LabelOpacity", value)
+        if self.c.logic is not None:
+            self.c.logic.set_label_opacity(value / 100)
+
     def _on_add(self) -> None:
         node = self.c.logic.segmentation_node if self.c.logic else None
         if node is None:

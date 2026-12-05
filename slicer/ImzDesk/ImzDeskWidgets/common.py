@@ -20,6 +20,57 @@ log = logging.getLogger(__name__)
 SETTINGS_PREFIX = "imzDesk/"
 
 
+def copy_text(text: str) -> None:
+    """Put ``text`` on the clipboard."""
+    qt.QApplication.clipboard().setText(text)
+    slicer.util.showStatusMessage(_("Copied {text}").format(text=text), 3000)
+
+
+def reveal_path(path) -> None:
+    """Show ``path`` in the system file manager, selected where the platform allows it."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    path = Path(path)
+    try:
+        env = slicer.util.startupEnvironment()  # without Slicer's library paths
+    except Exception:  # pragma: no cover - older Slicer
+        env = None
+    try:
+        if path.is_file() or not path.exists():
+            if sys.platform == "darwin":
+                subprocess.Popen(["open", "-R", str(path)], env=env)
+                return
+            if os.name == "nt":
+                subprocess.Popen(["explorer", "/select,", str(path)], env=env)
+                return
+            uri = qt.QUrl.fromLocalFile(str(path)).toString()
+            done = subprocess.run(
+                [
+                    "dbus-send",
+                    "--session",
+                    "--print-reply",
+                    "--dest=org.freedesktop.FileManager1",
+                    "--type=method_call",
+                    "/org/freedesktop/FileManager1",
+                    "org.freedesktop.FileManager1.ShowItems",
+                    f"array:string:{uri}",
+                    "string:",
+                ],
+                env=env,
+                capture_output=True,
+                timeout=3,
+            )
+            if done.returncode == 0:
+                return
+    except (OSError, subprocess.SubprocessError):
+        pass
+    folder = path if path.is_dir() else path.parent
+    qt.QDesktopServices.openUrl(qt.QUrl.fromLocalFile(str(folder)))
+
+
 def setting(key: str, default=None):
     """Value of ``imzDesk/<key>`` in Slicer's per-user settings."""
     return qt.QSettings().value(SETTINGS_PREFIX + key, default)

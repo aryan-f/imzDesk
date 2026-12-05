@@ -16,7 +16,7 @@ from slicer.i18n import tr as _
 
 import slicer
 
-from .common import ask_text, double_spin, int_spin
+from .common import ask_text, double_spin, int_spin, reveal_path
 from .icons import icon
 from .inspector import Page
 from .style import (
@@ -452,6 +452,9 @@ class Dashboard(qt.QWidget):
         self.list = qt.QListWidget()
         self.list.objectName = "RunList"
         self.list.setFocusPolicy(qt.Qt.StrongFocus)
+        self.list.setSelectionMode(qt.QAbstractItemView.ExtendedSelection)
+        self.list.setContextMenuPolicy(qt.Qt.CustomContextMenu)
+        self.list.toolTip = ""
         lv.addWidget(self.list, 1)
         lay.addWidget(left)
 
@@ -567,6 +570,7 @@ class Dashboard(qt.QWidget):
         lay.addWidget(self.stack, 1)
 
         self.list.connect("currentRowChanged(int)", self._on_select)
+        self.list.connect("customContextMenuRequested(QPoint)", self._on_context_menu)
         self.rename_button.connect("clicked()", self._on_rename)
         self.notes_button.connect("clicked()", self._on_notes)
         self.reuse_button.connect("clicked()", self._on_reuse)
@@ -784,14 +788,57 @@ class Dashboard(qt.QWidget):
         self.run.annotate(notes=text)
         self.refresh(select=self.run.id)
 
+    def selected_runs(self) -> list:
+        """The runs selected in the list (at least the current one)."""
+        rows = sorted({self.list.row(i) for i in self.list.selectedItems()})
+        runs = [self.runs[r] for r in rows if 0 <= r < len(self.runs)]
+        if not runs and self.run is not None:
+            runs = [self.run]
+        return runs
+
+    def _on_context_menu(self, pos) -> None:
+        item = self.list.itemAt(pos)
+        if item is None:
+            return
+        if not item.isSelected():
+            self.list.setCurrentItem(item)
+        runs = self.selected_runs()
+        menu = qt.QMenu(self.list)
+        if len(runs) == 1:
+            menu.addAction(icon("pencil"), _("Rename…"), self._on_rename)
+            menu.addAction(icon("notebook-pen"), _("Notes…"), self._on_notes)
+            menu.addAction(icon("copy"), _("Use these settings"), self._on_reuse)
+            if runs[0].directory is not None:
+                menu.addAction(
+                    icon("folder-open"),
+                    _("Show in folder"),
+                    lambda: reveal_path(runs[0].directory),
+                )
+            menu.addSeparator()
+            text = _("Delete")
+        else:
+            text = _("Delete {n} runs").format(n=len(runs))
+        menu.addAction(icon("trash-2", color="#C92A2A"), text, self._on_delete)
+        menu.exec_(self.list.viewport().mapToGlobal(pos))
+
+    def delete_selected(self) -> None:
+        """Delete key: delete the selected runs when the list has the focus."""
+        if self.list.hasFocus():
+            self._on_delete()
+
     def _on_delete(self) -> None:
-        if self.run is None:
+        runs = self.selected_runs()
+        if not runs:
             return
-        if not slicer.util.confirmOkCancelDisplay(
-            _("Delete the run {name} and its predictions?").format(name=self.run.title)
-        ):
+        question = (
+            _("Delete the run {name} and its predictions?").format(name=runs[0].title)
+            if len(runs) == 1
+            else _("Delete {n} runs and their predictions?").format(n=len(runs))
+        )
+        if not slicer.util.confirmOkCancelDisplay(question):
             return
-        self.run.delete()
+        for run in runs:
+            run.delete()
         self.run = None
         self.refresh()
 

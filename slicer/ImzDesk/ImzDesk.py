@@ -136,6 +136,7 @@ SHORTCUTS = [
         _("Labels"),
         [
             ("1 – 9", _("Pick a class")),
+            ("Alt+↑ / Alt+↓", _("Move the selected class up / down")),
             ("[ / ]", _("Smaller / larger brush")),
             ("O", _("Paint over other classes")),
             ("Ctrl+Z / Ctrl+Shift+Z", _("Undo / redo")),
@@ -282,6 +283,7 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.metadata_page = self.inspector.add(MetadataPage(self))
         self.setup_page = self.inspector.add(ModelingSetupPage(self))
         self.inspector.set_visible_pages(IMAGE_PAGES)
+        self.inspector.on_page = self._update_landmark_visibility
         self.layout.addWidget(self.inspector, 1)
         self.dashboard = Dashboard(self)
         self.dashboard.styleSheet = css
@@ -725,7 +727,9 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.labels_page.redo()
 
     def delete_selection(self) -> None:
-        if self.inspector.current == "optical":
+        if self.mode == "modeling":
+            self.dashboard.delete_selected()
+        elif self.inspector.current == "optical":
             self.optical_page.remove_selected_pair()
 
     # -- views -----------------------------------------------------------------------------
@@ -800,14 +804,14 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                 red.SetForegroundVolumeID(None)
             pred = logic.prediction_node if self.mode == "modeling" else None
             red.SetLabelVolumeID(pred.GetID() if pred is not None else None)
-            red.SetLabelOpacity(0.6)
+            red.SetLabelOpacity(max(logic.label_opacity, 0.3))
         if layout == "split":
             yellow = self._composite("Yellow")
             if yellow is not None:
                 yellow.SetBackgroundVolumeID(logic.optical.registered.GetID())
                 yellow.SetForegroundVolumeID(None)
                 yellow.SetLabelVolumeID(None)
-        logic.optical.set_points_visible(self.mode == "images")
+        self._update_landmark_visibility()
         if self.shell is not None and self.shell.active:
             self.interaction.configure()
             self.interaction.set_pan(self.tool not in PAINT_TOOLS)
@@ -818,6 +822,14 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if changed or fit:
             qt.QTimer.singleShot(0, self.fit_view)
             qt.QTimer.singleShot(150, self.fit_view)
+
+    def _update_landmark_visibility(self, page: str | None = None) -> None:
+        """Landmarks show only while registering: on the optical page or with the tool."""
+        if self.logic is None or self.inspector is None:
+            return
+        page = page or self.inspector.current
+        on = self.mode == "images" and (page == "optical" or self.tool == "landmark")
+        self.logic.optical.set_points_visible(on)
 
     def _on_view_resized(self, name: str) -> None:
         if name == "Red" or not self.linked:
@@ -1009,12 +1021,20 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
 
         def apply() -> None:
             logic = self.logic
+            raster = None
             if overlay == "prediction":
                 try:
-                    raster = run.prediction(image_id)
-                except Exception as exc:
-                    slicer.util.errorDisplay(_("No prediction: {error}").format(error=exc))
-                    return
+                    raster = run.prediction(image_id) if run.has_prediction(image_id) else None
+                except Exception as exc:  # unreadable file
+                    logging.warning("prediction of %s in %s: %s", image_id, run.id, exc)
+                if raster is None:
+                    slicer.util.showStatusMessage(
+                        _("{run} has no stored prediction for {image}").format(
+                            run=run.title, image=entry.name
+                        ),
+                        6000,
+                    )
+            if raster is not None:
                 logic.show_prediction(raster, f"{run.title} prediction")
                 logic.set_segmentation_visible(False)
             else:
@@ -1094,6 +1114,7 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
         self.clip = (1.0, 99.0)
         self.scalar_name = "TIC"
         self._labels_cache = None
+        self.label_opacity = 0.5
         self.spectrum = SpectrumView(self)
         self.optical = OpticalView(self)
         self._new_ids: dict[str, int] = {}
@@ -1350,7 +1371,8 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
     def displayed_values(self, view_widget=None) -> np.ndarray:
         """What the red view shows as the MSI: ``(h, w)`` scalars or ``(h, w, 3)`` colours.
 
-        Pixels without a spectrum are ``nan``.
+        Scalars are clipped to the display window, as rendered, so the contrast
+        setting decides what counts as similar. Pixels without a spectrum are ``nan``.
         """
         node = None
         if view_widget is not None:
@@ -1358,6 +1380,12 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
         if node not in (self.volume_node, self.rgb_node):
             node = self.background_node()
         values = slicer.util.arrayFromVolume(node)[0].astype(np.float32)
+        display = node.GetDisplayNode()
+        if values.ndim == 2 and display is not None and hasattr(display, "GetWindow"):
+            lo = display.GetLevel() - display.GetWindow() / 2
+            hi = display.GetLevel() + display.GetWindow() / 2
+            if hi > lo:
+                values = np.clip(values, lo, hi)
         values[~self.image.mask] = np.nan
         return values
 
@@ -1479,7 +1507,7 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
         node = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode", name)
         node.CreateDefaultDisplayNodes()
         node.SetReferenceImageGeometryParameterFromVolumeNode(self.volume_node)
-        node.GetDisplayNode().SetOpacity2DFill(0.5)
+        node.GetDisplayNode().SetOpacity2DFill(self.label_opacity)
         # labels belong to the MSI: keep them out of the optical (yellow) view
         from ImzDeskWidgets.views import slice_node_id
 
@@ -1507,20 +1535,9 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
         from imzdesk import LabelClass
 
         segmentation = self.segmentation_node.GetSegmentation()
-        settings = self.workspace.settings if self.workspace else None
         labels = np.zeros(self.image.shape, np.uint8)
         classes = []
-        taken = set()
-        for i in range(segmentation.GetNumberOfSegments()):
-            sid = segmentation.GetNthSegmentID(i)
-            if sid.startswith(SEGMENT_PREFIX) and sid[len(SEGMENT_PREFIX) :].isdigit():
-                cid = int(sid[len(SEGMENT_PREFIX) :])
-            elif sid in self._new_ids:
-                cid = self._new_ids[sid]
-            else:
-                cid = settings.next_class_id(taken) if settings else max(taken | {0}) + 1
-                self._new_ids[sid] = cid
-            taken.add(cid)
+        for sid, cid in self.segment_class_ids():
             segment = segmentation.GetSegment(sid)
             classes.append(
                 LabelClass(id=cid, name=segment.GetName(), color=rgb_to_hex(segment.GetColor()))
@@ -1531,6 +1548,65 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
             if arr is not None:
                 labels[arr[0] > 0] = cid
         return labels, classes
+
+    def segment_class_ids(self) -> list[tuple[str, int]]:
+        """``(segment id, class id)`` of every segment, in the editor's order.
+
+        Segments created in the editor get a new class id, which they keep
+        until the image is closed.
+        """
+        segmentation = self.segmentation_node.GetSegmentation()
+        settings = self.workspace.settings if self.workspace else None
+        out, taken = [], set()
+        for i in range(segmentation.GetNumberOfSegments()):
+            sid = segmentation.GetNthSegmentID(i)
+            if sid.startswith(SEGMENT_PREFIX) and sid[len(SEGMENT_PREFIX) :].isdigit():
+                taken.add(int(sid[len(SEGMENT_PREFIX) :]))
+        taken |= set(self._new_ids.values())
+        for i in range(segmentation.GetNumberOfSegments()):
+            sid = segmentation.GetNthSegmentID(i)
+            if sid.startswith(SEGMENT_PREFIX) and sid[len(SEGMENT_PREFIX) :].isdigit():
+                cid = int(sid[len(SEGMENT_PREFIX) :])
+            elif sid in self._new_ids:
+                cid = self._new_ids[sid]
+            else:
+                cid = settings.next_class_id(taken) if settings else max(taken | {0}) + 1
+                self._new_ids[sid] = cid
+                taken.add(cid)
+            out.append((sid, cid))
+        return out
+
+    def move_class(self, segment_id: str, delta: int) -> bool:
+        """Move a class up (``delta < 0``) or down the list, here and in the workspace.
+
+        Returns whether it moved.
+        """
+        from ImzDeskLib.workspace import reorder_classes
+
+        node = self.segmentation_node
+        if node is None or not segment_id:
+            return False
+        segmentation = node.GetSegmentation()
+        index = segmentation.GetSegmentIndex(segment_id)
+        target = index + delta
+        if index < 0 or not 0 <= target < segmentation.GetNumberOfSegments():
+            return False
+        segmentation.SetSegmentIndex(segment_id, target)
+        if self.workspace is not None:
+            settings = self.workspace.settings
+            order = [cid for _sid, cid in self.segment_class_ids()]
+            reordered = reorder_classes(settings.classes, order)
+            if [c.id for c in reordered] != [c.id for c in settings.classes]:
+                settings.classes = reordered
+                self.workspace.save_settings(settings)
+        return True
+
+    def set_label_opacity(self, opacity: float) -> None:
+        """Opacity of the painted labels' fill (their outline stays opaque)."""
+        self.label_opacity = float(opacity)
+        node = self.segmentation_node
+        if node is not None and node.GetDisplayNode() is not None:
+            node.GetDisplayNode().SetOpacity2DFill(self.label_opacity)
 
     def has_unsaved_labels(self) -> bool:
         if self.image is None or self.segmentation_node is None:
@@ -1585,7 +1661,7 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
         comp = self.red_composite()
         if comp is not None:
             comp.SetLabelVolumeID(node.GetID())
-            comp.SetLabelOpacity(0.6)
+            comp.SetLabelOpacity(max(self.label_opacity, 0.3))
 
     def remove_prediction(self) -> None:
         for node in (self.prediction_node, self.prediction_colors):

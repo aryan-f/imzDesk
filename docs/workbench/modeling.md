@@ -41,4 +41,9 @@ their date and mean IoU. Select a run to see:
 - the folds: which images each tested, the training pixels and PCA components.
 
 Rename a run, add notes, reuse its settings for a new experiment or delete it
-with the buttons next to its title.
+with the buttons next to its title, or by right-clicking it in the list. Select
+several runs (**Ctrl**- or **Shift**-click) to delete them together; **Delete**
+deletes the selected runs.
+
+Runs made by earlier versions of the workbench open as before. An image whose
+prediction was not stored is shown without one.

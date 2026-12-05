@@ -60,17 +60,23 @@ class MagicWandEffect(AbstractScriptedSegmentEditorEffect):
     def helpText(self):
         return _(
             "<html>Click a pixel to add similar pixels to the selected segment."
-            "<p><b>Spectra</b>: cosine similarity of the spectra (1-Da bins) to the "
-            "clicked pixel's. <b>Display</b>: difference of the shown values (TIC, ion "
-            "image or false-RGB colour), as a fraction of their range."
+            "<p><b>Rendered image</b>: difference of what the view shows (TIC or ion "
+            "image within its contrast, or false-RGB colour), as a fraction of its range. "
+            "<b>Spectra</b>: cosine similarity of the spectra (1-Da bins) to the "
+            "clicked pixel's."
             "<p>Hold <b>Shift</b> while clicking to remove pixels instead.</html>"
         )
 
     # -- options ---------------------------------------------------------------------------
     def setupOptionsFrame(self):
         self.mode_combo = qt.QComboBox()
+        self.mode_combo.addItem(_("Rendered image"), "display")
         self.mode_combo.addItem(_("Spectra (cosine similarity)"), "spectral")
-        self.mode_combo.addItem(_("Display (value tolerance)"), "display")
+        self.mode_combo.toolTip = _(
+            "Rendered image: compare what the view shows (TIC or ion image with its "
+            "contrast, or false-RGB colour). Spectra: compare spectra in 1-Da bins "
+            "(slower; computed once per image)."
+        )
         self.scriptedEffect.addLabeledOptionsWidget(_("Compare:"), self.mode_combo)
 
         self.threshold = qt.QDoubleSpinBox()
@@ -95,14 +101,14 @@ class MagicWandEffect(AbstractScriptedSegmentEditorEffect):
         self.diagonal.connect("toggled(bool)", self.updateMRMLFromGUI)
 
     def setMRMLDefaults(self):
-        self.scriptedEffect.setParameterDefault("Mode", "spectral")
+        self.scriptedEffect.setParameterDefault("Mode", "display")
         self.scriptedEffect.setParameterDefault("Similarity", 0.9)
         self.scriptedEffect.setParameterDefault("Tolerance", 0.1)
         self.scriptedEffect.setParameterDefault("Contiguous", 1)
         self.scriptedEffect.setParameterDefault("Diagonal", 0)
 
     def _mode(self) -> str:
-        return self.scriptedEffect.parameter("Mode") or "spectral"
+        return self.scriptedEffect.parameter("Mode") or "display"
 
     def updateGUIFromMRML(self):
         mode = self._mode()

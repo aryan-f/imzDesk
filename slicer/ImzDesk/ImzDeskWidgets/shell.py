@@ -406,6 +406,8 @@ class Shell:
             ("[", lambda: c.labels_page.change_brush(-1)),
             ("]", lambda: c.labels_page.change_brush(1)),
             ("O", c.labels_page.toggle_overwrite),
+            ("Alt+Up", lambda: c.labels_page.move_class(-1)),
+            ("Alt+Down", lambda: c.labels_page.move_class(1)),
             ("Delete", c.delete_selection),
             ("Ctrl+O", c.choose_workspace),
             ("Ctrl+S", c.flush_saves),

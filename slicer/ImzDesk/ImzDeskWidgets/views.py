@@ -40,13 +40,13 @@ _SPLIT = f"""<layout type="horizontal" split="true">
 LAYOUTS = {
     LAYOUT_MSI: f"""<layout type="horizontal"><item>{_RED}</item></layout>""",
     LAYOUT_MSI_PLOT: f"""<layout type="vertical" split="true">
- <item splitSize="650">{_RED}</item>
- <item splitSize="260">{_PLOT}</item>
+ <item splitSize="800">{_RED}</item>
+ <item splitSize="200">{_PLOT}</item>
 </layout>""",
     LAYOUT_SPLIT: _SPLIT,
     LAYOUT_SPLIT_PLOT: f"""<layout type="vertical" split="true">
- <item splitSize="650">{_SPLIT}</item>
- <item splitSize="260">{_PLOT}</item>
+ <item splitSize="800">{_SPLIT}</item>
+ <item splitSize="200">{_PLOT}</item>
 </layout>""",
     LAYOUT_MODELING: f"""<layout type="horizontal" split="true">
  <item splitSize="1100"><{DASHBOARD_TAG}></{DASHBOARD_TAG}></item>

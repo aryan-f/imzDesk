@@ -43,7 +43,7 @@ box to narrow the list.
 
 Click an image to open it; **←** and **→** step through the (filtered) list.
 Images open in the background, so the workbench stays responsive with large
-files.
+files. Right-click an image to copy its path or show it in your file manager.
 
 ## Navigating the views
 
@@ -73,6 +73,11 @@ opens below the image. **Shift**-click to compare up to eight pixels, each in
 its own colour with a matching marker on the image. **Mean spectrum** adds the
 mean over all pixels (computed once, then cached). **S** shows or hides the
 plot. Centroid spectra are drawn as sticks.
+
+The plot zooms along m/z only; the intensity axis always fits the highest peak
+in view. **Drag** across a range to zoom to it, **scroll** to zoom at the
+cursor, drag with the **middle** (or right) button to pan, and **double-click**
+to see the whole spectrum. The zoom is kept while you pick other pixels.
 
 ### Crop
 
@@ -123,6 +128,7 @@ saved* and the status bar gives the reason.
 | **1** – **9** | Pick a class |
 | **[** / **]** | Smaller / larger brush |
 | **O** | Paint over other classes |
+| **Alt+↑** / **Alt+↓** | Move the selected class up / down |
 | **Ctrl+Z** / **Ctrl+Shift+Z** | Undo / redo a label edit |
 | **Ctrl+1** / **Ctrl+2** | Images / Modeling |
 | **Ctrl+O** | Open a workspace |

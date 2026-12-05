@@ -60,6 +60,22 @@ class _ViewFilter(qt.QObject):
         return True
 
 
+def style_marker(display, label: bool = False, scale: float = 3.0) -> None:
+    """A bold cross (drawn antialiased, see ``_configure_view``) and, with ``label``,
+    the point's number on a dark badge beside it."""
+    display.SetGlyphType(slicer.vtkMRMLMarkupsDisplayNode.ThickCross2D)
+    display.SetGlyphScale(scale)
+    display.SetPointLabelsVisibility(label)
+    display.SetTextScale(2.4 if label else 0)
+    text = display.GetTextProperty()
+    if text is not None:
+        text.SetBold(True)
+        text.SetShadow(False)
+        text.SetFrame(False)
+        text.SetBackgroundColor(0.08, 0.08, 0.1)
+        text.SetBackgroundOpacity(0.8 if label else 0.0)
+
+
 def _intersection_widget(slice_widget):
     dm = slice_widget.sliceView().displayableManagerByClassName(
         "vtkMRMLCrosshairDisplayableManager"
@@ -115,6 +131,10 @@ class ViewInteraction:
     def _configure_view(self, name: str, widget) -> None:
         widget.sliceController().setVisible(False)
         view = widget.sliceView()
+        # smooth markers and outlines; image pixels are textures and stay crisp
+        window = view.renderWindow()
+        if window is not None and window.GetMultiSamples() < 8:
+            window.SetMultiSamples(8)
         view.setBackgroundColor(qt.QColor(VIEW_BACKGROUND))
         view.setBackgroundColor2(qt.QColor(VIEW_BACKGROUND))
         node = widget.mrmlSliceNode()

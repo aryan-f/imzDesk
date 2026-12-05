@@ -94,6 +94,14 @@ def test_holdout_with_crop_and_leak_warning(workspace):
     assert "Subjects in both" in result.warnings[0]
     pred = result.prediction(ids[1])
     assert (pred[4:] == 0).all() and (pred[:4] > 0).all()
+    assert result.has_prediction(ids[1]) and not result.has_prediction(ids[0])
+    # runs from earlier versions stored predictions under nested folders
+    flat = result.prediction_path(ids[1])
+    legacy = result.directory / "predictions" / f"{ids[1]}.npy"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    flat.rename(legacy)
+    assert result.prediction_path(ids[1]) == legacy
+    assert (result.prediction(ids[1]) == pred).all()
     unsaved = Experiment(spec, paths, runs_dir(root)).run(save=False)
     with pytest.raises(RuntimeError):
         unsaved.prediction(ids[1])

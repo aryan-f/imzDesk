@@ -38,6 +38,8 @@ The status bar shows the optical pixel under the cursor.
    the other way round). The hint on the page says which view needs the next
    click; clicking the same view again moves the point instead. Drag points to
    refine them.
+   Landmarks are shown only while the *Optical image* page is open (or the
+   tool is active), so they stay out of the way while you label.
 3. The transform is refitted after every change, and the optical image moves
    with it. The table lists each pair's residual and the RMS error, in µm;
    unusually large residuals are shown in red.
