@@ -15,15 +15,15 @@ pip install imzdesk
 ```python
 import imzdesk
 
-img = imzdesk.Image("data/slide.imzML")       # parses the XML, memory-maps the .ibd
-img.shape, img.mpp                             # (height, width), (y_mpp, x_mpp) in µm
+img = imzdesk.Image("data/slide.imzML")  # parses the XML, memory-maps the .ibd
+img.shape, img.mpp  # (height, width), (y_mpp, x_mpp) in µm
 
-tic = img.tic()                                # (h, w) float32, NaN where there is no spectrum
-mz, intensity = img.spectrum(10, 20)           # one pixel, as (y, x)
+tic = img.tic()  # (h, w) float32, NaN where there is no spectrum
+mz, intensity = img.spectrum(10, 20)  # one pixel, as (y, x)
 
 # Training data from the annotations made in the workbench
-pixels, y = img.labeled_pixels()               # annotated pixels inside the crop, class ids
-X = pixels.binned(width=1.0)                   # (k, n_bins) float32 features
+pixels, y = img.labeled_pixels()  # annotated pixels inside the crop, class ids
+X = pixels.binned(width=1.0)  # (k, n_bins) float32 features
 names = {c.id: c.name for c in img.label_classes}
 ```
 
