@@ -3,14 +3,22 @@ import { defineConfig } from "vitepress";
 export default defineConfig({
   title: "imzDesk",
   description: "Mass spectrometry images in Python and 3D Slicer",
-  base: "/imzDeskNew/",
+  base: "/imzDesk/",
+  head: [["link", { rel: "icon", href: "/imzDesk/logo.png" }]],
   cleanUrls: true,
   themeConfig: {
+    logo: "/logo.png",
     nav: [
-      { text: "Workbench", link: "/workbench/" },
-      { text: "Python API", link: "/api/" },
+      { text: "Tutorials", link: "/tutorials/" },
+      { text: "API Reference", link: "/api/" },
     ],
     sidebar: {
+      "/tutorials/": [
+        {
+          text: "Tutorials",
+          items: [{ text: "Coming soon", link: "/tutorials/" }],
+        },
+      ],
       "/workbench/": [
         {
           text: "Workbench",
@@ -24,7 +32,7 @@ export default defineConfig({
       ],
       "/api/": [
         {
-          text: "Python API",
+          text: "API Reference",
           items: [
             { text: "Overview", link: "/api/" },
             { text: "Images", link: "/api/image" },
@@ -37,6 +45,13 @@ export default defineConfig({
       ],
     },
     outline: { level: [2, 3] },
-    socialLinks: [{ icon: "github", link: "https://github.com/aryan-f/imzDeskNew" }],
+    search: { provider: "local" },
+    editLink: {
+      pattern: "https://github.com/aryan-f/imzDesk/edit/main/docs/:path",
+    },
+    footer: {
+      message: "Released under the Apache 2.0 License.",
+    },
+    socialLinks: [{ icon: "github", link: "https://github.com/aryan-f/imzDesk" }],
   },
 });

@@ -107,7 +107,7 @@ class ImzDesk(ScriptedLoadableModule):
 
 IMAGE_PAGES = ["display", "labels", "optical", "metadata"]
 PAINT_TOOLS = ("brush", "eraser", "wand")
-DOCS_URL = "https://aryan-f.github.io/imzDeskNew/workbench/"
+DOCS_URL = "https://aryan-f.github.io/imzDesk/workbench/"
 SHORTCUTS = [
     (
         _("Tools"),

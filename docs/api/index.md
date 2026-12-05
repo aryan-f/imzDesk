@@ -1,4 +1,4 @@
-# Python API
+# API Reference
 
 The `imzdesk` package reads [imzML](https://ms-imaging.org/imzml/) mass
 spectrometry images together with everything the imzDesk workbench stores

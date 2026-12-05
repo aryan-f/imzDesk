@@ -16,7 +16,10 @@ dependencies = [
 ]
 
 [project.urls]
-Repository = "https://github.com/aryan-f/imzDeskNew"
+Homepage = "https://aryan-f.github.io/imzDesk/"
+Documentation = "https://aryan-f.github.io/imzDesk/api/"
+Repository = "https://github.com/aryan-f/imzDesk"
+Issues = "https://github.com/aryan-f/imzDesk/issues"
 
 [build-system]
 requires = ["uv_build>=0.13.12,<0.14.0"]
