@@ -68,16 +68,28 @@ m/z range, and how it is rendered:
 
 ### Spectra
 
-Click a pixel (with the *Navigate* tool, **V**) to plot its spectrum; the plot
-opens below the image. **Shift**-click to compare up to eight pixels, each in
-its own colour with a matching marker on the image. **Mean spectrum** adds the
-mean over all pixels (computed once, then cached). **S** shows or hides the
-plot. Centroid spectra are drawn as sticks.
+Pick the **Probe** tool (**P**, right after *Navigate* in the tool bar) and
+click a pixel to plot its spectrum; the plot opens below the image.
+**Shift**-click to compare up to eight pixels, each in its own colour with a
+matching marker on the image. **S** shows or hides the plot. Centroid spectra
+are drawn as sticks.
 
-The plot zooms along m/z only; the intensity axis always fits the highest peak
-in view. **Drag** across a range to zoom to it, **scroll** to zoom at the
-cursor, drag with the **middle** (or right) button to pan, and **double-click**
-to see the whole spectrum. The zoom is kept while you pick other pixels.
+The bar above the plot holds:
+
+- **Raw** / **Normalised**: show each spectrum as measured, or normalised on
+  its own (by its TIC, RMS or highest peak; pick one from the arrow menu), as
+  the models see them. The choice is remembered.
+- **Mean**: add or remove the mean over all pixels (computed once, then
+  cached). The *Mean spectrum* button on the *Display* page does the same and
+  shows whether it is on.
+- **Clear**, **Reset zoom** and **Hide**.
+
+**Click** the plot to show the ion image at that m/z (with the tolerance set on
+the *Display* page); a dashed line marks it. The plot zooms along m/z only; the
+intensity axis always fits the highest peak in view. **Drag** across a range to
+zoom to it, **scroll** to zoom at the cursor, drag with the **middle** (or
+right) button to pan, and **double-click** to see the whole spectrum. The zoom
+is kept while you pick other pixels.
 
 ### Crop
 
@@ -120,7 +132,7 @@ saved* and the status bar gives the reason.
 
 | Keys | Action |
 | --- | --- |
-| **V**, **C**, **B**, **E**, **W**, **L** | Navigate, Crop, Brush, Eraser, Magic wand, Landmarks |
+| **V**, **P**, **C**, **B**, **E**, **W**, **L** | Navigate, Probe, Crop, Brush, Eraser, Magic wand, Landmarks |
 | **Esc** / **Enter** | Back to Navigate (cancelling a crop) / apply the crop |
 | **←** / **→** | Previous / next image |
 | **F** | Fit the image to the view |

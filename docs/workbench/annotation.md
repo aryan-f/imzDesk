@@ -17,16 +17,21 @@ the workspace. New classes are added to the workspace when the labels are
 saved. Renaming a class changes the saved image and the workspace's list, not
 other images already labeled with the old name.
 
-**Opacity** sets how strongly the labels cover the image (their outlines stay
-visible); it is remembered between sessions.
+**Opacity** sets how strongly the labels cover the image, fill and outline;
+it is remembered between sessions.
+
+Right-click a class for more: rename it, change its colour, move it, show only
+that class (or all again), clear its labels in this image, or remove it from
+the image.
 
 ## Painting
 
 Pick a tool in the tool bar:
 
 - **Brush** (**B**) paints the selected class, **Eraser** (**E**) clears
-  labels of any class. The brush size is set in pixels on the *Labels* page, or
-  with **[** and **]**.
+  labels of any class. The brush is round; its diameter is set in MSI pixels on
+  the *Labels* page, or with **[** and **]** (a size of 1 paints a single
+  pixel). If the pixels are not square, the shorter side is the unit.
 - **Magic wand** (**W**), below.
 
 *Paint over other classes* (**O**) decides whether painting replaces other

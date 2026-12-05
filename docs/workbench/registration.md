@@ -14,8 +14,13 @@ one, the optical image is shown with square pixels, about as large as the MSI,
 and registration fits only the transform's shape. The trash button removes the
 association and its registration.
 
-Large whole-slide images are shown from the pyramid level that gives a few
-optical pixels per MSI pixel.
+The optical image first appears at an overview resolution: the pyramid level
+that gives a few optical pixels per MSI pixel. Zoom into it in the *Split*
+layout and the visible part is streamed in at full resolution, from the
+pyramid level that matches the zoom, a moment after you stop moving. Tiles are
+read in the background and kept in memory for a while, so going back is quick.
+This works for whole-slide images and for large ordinary images alike. The
+*Overlay* layout shows the overview only.
 
 ## Viewing
 
