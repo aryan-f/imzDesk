@@ -3,6 +3,8 @@ name = "imzDesk"
 version = "0.2.0"
 description = "Read imzML mass spectrometry images together with their imzDesk annotations, metadata and registrations."
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "numpy>=2",
@@ -27,6 +29,7 @@ dev = [
     "pytest>=9",
     "pytest-cov>=7",
     "ruff>=0.17",
+    "scikit-learn>=1",
 ]
 
 [tool.pytest.ini_options]
