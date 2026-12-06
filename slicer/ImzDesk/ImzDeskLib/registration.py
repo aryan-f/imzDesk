@@ -1,9 +1,10 @@
 """Landmark registration of an optical image onto an MSI.
 
 The fitted transform maps optical level-0 pixels to MSI pixels, both ``(y, x)``,
-and is stored with :meth:`imzdesk.Image.save_transform`. The landmarks
-themselves are kept in ``.imzDesk/<stem>.landmarks.yaml`` so a registration
-can be refined later.
+and is stored with :meth:`imzdesk.Image.save_transform`, per optical image.
+The landmarks themselves are kept next to it, in
+``.imzDesk/<stem>.<link id>.landmarks.yaml``, so a registration can be refined
+later.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
 from imzdesk import AffineTransform, Image
-from imzdesk.sidecar import SidecarPaths, load_yaml, save_yaml
+from imzdesk.sidecar import OpticalLink, SidecarPaths, load_yaml, save_yaml
 
 Kind = Literal["rigid", "similarity", "affine"]
 KINDS: tuple[str, ...] = ("rigid", "similarity", "affine")
@@ -56,19 +57,25 @@ class LandmarkSet(BaseModel):
         return opt, msi
 
 
-def landmarks_path(image_path: str | Path) -> Path:
-    """``.imzDesk/<stem>.landmarks.yaml``."""
-    return SidecarPaths(image_path).file("landmarks.yaml")
+def landmarks_path(image_path: str | Path, link: OpticalLink | None = None) -> Path:
+    """``.imzDesk/<stem>.<link id>.landmarks.yaml`` (``<stem>.landmarks.yaml`` without an id)."""
+    prefix = link.sidecar_prefix if link is not None else ""
+    return SidecarPaths(image_path).file(f"{prefix}landmarks.yaml")
 
 
-def load_landmarks(image: Image) -> LandmarkSet:
-    """Stored landmarks (empty when there are none)."""
-    return load_yaml(LandmarkSet, landmarks_path(image.path))
+def load_landmarks(image: Image, link: OpticalLink | None = None) -> LandmarkSet:
+    """Stored landmarks of an optical image (default: the current one); empty when none."""
+    return load_yaml(LandmarkSet, landmarks_path(image.path, link or image.optical_link))
 
 
-def save_landmarks(image: Image, landmarks: LandmarkSet | None) -> None:
-    """Persist landmarks; ``None`` or an empty set deletes the file."""
-    path = landmarks_path(image.path)
+def save_landmarks(
+    image: Image, landmarks: LandmarkSet | None, link: OpticalLink | None = None
+) -> None:
+    """Persist landmarks of an optical image (default: the current one).
+
+    ``None`` or an empty set deletes the file.
+    """
+    path = landmarks_path(image.path, link or image.optical_link)
     if landmarks is None or not landmarks.landmarks:
         path.unlink(missing_ok=True)
     else:

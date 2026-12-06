@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-__all__ = ["Crop", "ImageMetadata", "LabelClass", "LabelSet", "OpticalLink"]
+__all__ = ["Crop", "ImageMetadata", "LabelClass", "LabelSet", "OpticalLink", "OpticalLinks"]
 
 
 class _Model(BaseModel):
@@ -66,9 +66,7 @@ class Crop(_Model):
 
 
 class OpticalLink(_Model):
-    """Association of an image with its optical image.
-
-    Stored in ``<stem>.optical.yaml``.
+    """Association of an image with one optical image.
 
     Attributes
     ----------
@@ -78,10 +76,53 @@ class OpticalLink(_Model):
     mpp : tuple of float or None
         Resolution override ``(y_mpp, x_mpp)`` for optical images that do not
         declare one.
+    id : str or None
+        Short identifier naming the link's own sidecar files, such as its
+        registration ``<stem>.<id>.registration.npy``. Links stored by imzDesk
+        before images could have several optical images have none; their files
+        keep the plain names (``<stem>.registration.npy``).
     """
 
     path: str
     mpp: tuple[float, float] | None = None
+    id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]+$")
+
+    @property
+    def sidecar_prefix(self) -> str:
+        """``"<id>."``, or ``""`` for a link without an id."""
+        return f"{self.id}." if self.id else ""
+
+
+class OpticalLinks(_Model):
+    """The optical images associated with one image.
+
+    Stored in ``<stem>.optical.yaml``. A file holding a single
+    :class:`OpticalLink` (as written by earlier versions) reads as a list of
+    one.
+
+    Attributes
+    ----------
+    links : list of OpticalLink
+        Most recently selected first: ``links[0]`` is the optical image shown
+        with the MSI.
+    """
+
+    links: list[OpticalLink] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _single_link(cls, data: object) -> object:
+        if isinstance(data, dict) and "path" in data and "links" not in data:
+            return {"links": [data]}
+        return data
+
+    @field_validator("links")
+    @classmethod
+    def _unique(cls, v: list[OpticalLink]) -> list[OpticalLink]:
+        ids = [link.id for link in v]
+        if len(ids) != len(set(ids)):
+            raise ValueError("optical link ids must be unique")
+        return v
 
 
 class LabelClass(_Model):

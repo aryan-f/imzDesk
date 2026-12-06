@@ -33,6 +33,23 @@ to keep it on disk. To bin several images onto the same grid, give the same
 `mz_range` (or rely on the default, which aligns bin edges to multiples of the
 width).
 
+## Optical images
+
+An image can have several associated optical images, each with its own
+registration. `Image.opticals` lists them with the one last selected in the
+workbench first, so `img.opticals[0]` is the image you last worked on:
+
+```python
+for linked in img.opticals:
+    print(linked.id, linked.path, linked.transform is not None)
+
+he = img.opticals[0]
+slide = he.open()  # OpticalImage (Pillow or OpenSlide)
+T = he.transform  # optical level-0 px -> MSI px, or None if not registered
+```
+
+`img.optical` and `img.transform` are shortcuts for the first one.
+
 ## Conventions
 
 - Points are `(y, x)` (row, column) and arrays are indexed `array[y, x]`.
@@ -53,8 +70,8 @@ The image file itself is never modified.
 | `<stem>.labels.npy` | `(h, w)` uint8 label raster | `Image.labels`, `Image.save_labels()` |
 | `<stem>.labels.yaml` | Class id → name and colour | `Image.label_classes`, `Image.save_label_classes()` |
 | `<stem>.crop.yaml` | Region of interest | `Image.crop`, `Image.save_crop()` |
-| `<stem>.optical.yaml` | Path of the optical image, optional µm/px override | `Image.optical_link`, `Image.set_optical()` |
-| `<stem>.registration.npy` | 3×3 affine matrix, optical px → MSI px | `Image.transform`, `Image.save_transform()` |
+| `<stem>.optical.yaml` | Associated optical images (id, path, optional µm/px override), last selected first | `Image.opticals`, `Image.link_optical()`, `Image.select_optical()` |
+| `<stem>.<id>.registration.npy` | 3×3 affine matrix of optical image `<id>`, optical px → MSI px | `LinkedOptical.transform`, `Image.save_transform()` |
 
 YAML files are UTF-8 and human-readable. All writes are atomic. Applications
 may store additional files in the same directory through

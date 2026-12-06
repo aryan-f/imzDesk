@@ -263,50 +263,104 @@ def test_metadata(processed):
     assert img.sidecar.metadata.exists()
 
 
+def _png(path, size=(40, 30)):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    PILImage.new("RGB", size, "white").save(path)
+    return path
+
+
 def test_optical_and_registration(tmp_path, processed):
     img = Image(processed.path)
     assert img.optical is None and img.optical_link is None and img.optical_mpp is None
-    assert img.optical_path is None and img.transform is None
-    opt = tmp_path / "he.png"
-    PILImage.new("RGB", (40, 30), "white").save(opt)
-    img.set_optical(opt, mpp=(2.0, 2.0))
+    assert img.optical_path is None and img.transform is None and img.opticals == []
+    opt = _png(tmp_path / "he.png")
+    linked = img.link_optical(opt, mpp=(2.0, 2.0))
+    assert linked.id == "he" and linked.path == opt and "he.png" in repr(linked)
     assert img.optical_link.path == "he.png" and img.optical_path == opt
     assert img.optical.shape == (30, 40) and img.optical_mpp == (2.0, 2.0)
     first = img.optical
-    assert img.optical is first  # opened once
-    img.set_optical(opt)
+    assert img.optical is first and linked.open() is first  # opened once
+    img.link_optical(opt)
     assert img.optical_mpp is None  # Pillow images declare none
     t = AffineTransform.from_params(scale=0.1)
     img.save_transform(t)
+    assert img.transform == t and img.sidecar.file("he.registration.npy").exists()
+    img.link_optical(opt)  # same image: registration kept
     assert img.transform == t
-    img.set_optical(opt)  # same image: registration kept
-    assert img.transform == t
-    other = tmp_path / "sub" / "he2.png"
-    other.parent.mkdir()
-    PILImage.new("RGB", (4, 3)).save(other)
-    img.set_optical(other)
-    assert (img.transform is None and img.optical_link.path == "../sub/he2.png") or True
-    assert img.optical_link.path == "sub/he2.png" or img.optical_link.path.endswith("he2.png")
     with pytest.raises(FileNotFoundError):
-        img.set_optical(tmp_path / "missing.png")
-    img.save_transform(t)
+        img.link_optical(tmp_path / "missing.png")
     img.save_transform(None)
     assert img.transform is None
     img.save_transform(t)
-    img.set_optical(None)
-    assert img.optical is None and img.transform is None
+    img.unlink_optical()
+    assert img.optical is None and img.transform is None and not img.sidecar.optical.exists()
+    assert not img.sidecar.file("he.registration.npy").exists()
+    img.unlink_optical()  # nothing linked: no-op
+    with pytest.raises(KeyError):
+        img.save_transform(t)
+    with pytest.raises(KeyError):
+        img.unlink_optical("he")
     img.close()
     img.close()
+
+
+def test_several_opticals_keep_their_registrations(tmp_path, processed):
+    img = Image(processed.path)
+    a = _png(tmp_path / "he.png")
+    b = _png(tmp_path / "sub" / "he.png", (8, 6))  # same stem: a distinct id
+    ta, tb = AffineTransform.from_params(scale=0.1), AffineTransform.from_params(scale=0.2)
+    img.link_optical(a)
+    img.save_transform(ta)
+    img.link_optical(b)
+    assert [o.id for o in img.opticals] == ["he-2", "he"]
+    assert img.optical_link.path == "sub/he.png" and img.optical.shape == (6, 8)
+    assert img.transform is None  # the new image is not registered yet
+    img.save_transform(tb)
+    assert [o.transform for o in img.opticals] == [tb, ta]
+    # switching back keeps both registrations
+    img.select_optical(a)
+    assert img.optical_path == a and img.transform == ta
+    img.select_optical("he-2")
+    assert img.transform == tb
+    img.select_optical(img.opticals[1])
+    assert img.transform == ta
+    img.save_transform(None, img.opticals[1].link)
+    assert img.opticals[1].transform is None and img.transform == ta
+    with pytest.raises(KeyError):
+        img.select_optical(tmp_path / "other.png")
+    # a fresh instance sees the same order: [0] is the last selected
+    assert Image(processed.path).optical_path == a
+    img.unlink_optical(b)
+    assert [o.id for o in img.opticals] == ["he"]
+    assert not img.sidecar.file("he-2.registration.npy").exists()
+    img.close()
+
+
+def test_single_link_sidecar_from_earlier_versions(tmp_path, processed):
+    img = Image(processed.path)
+    _png(tmp_path / "he.png")
+    img.sidecar.directory.mkdir(exist_ok=True)
+    img.sidecar.optical.write_text("path: he.png\nmpp: [2.0, 2.0]\n")
+    t = AffineTransform.from_params(scale=0.5)
+    t.save(img.sidecar.file("registration.npy"))
+    assert img.optical_link.id is None and img.optical_mpp == (2.0, 2.0)
+    assert img.transform == t  # the plain registration file belongs to the old link
+    b = _png(tmp_path / "b.png")
+    img.link_optical(b)
+    assert img.transform is None
+    img.select_optical(img.optical_links[1])  # the old link, which has no id
+    assert img.transform == t and img.optical_link.id is None
+    img.unlink_optical()
+    assert not img.sidecar.file("registration.npy").exists()
+    assert [o.id for o in img.opticals] == ["b"]
 
 
 def test_optical_changed_on_disk_is_reopened(tmp_path, processed):
     img = Image(processed.path)
-    a, b = tmp_path / "a.png", tmp_path / "b.png"
-    PILImage.new("RGB", (4, 3)).save(a)
-    PILImage.new("RGB", (8, 6)).save(b)
-    img.set_optical(a)
+    a, b = _png(tmp_path / "a.png", (4, 3)), _png(tmp_path / "b.png", (8, 6))
+    img.link_optical(a)
     assert img.optical.shape == (3, 4)
-    Image(processed.path).set_optical(b)  # another instance changes the sidecar
+    Image(processed.path).link_optical(b)  # another instance changes the sidecar
     assert img.optical.shape == (6, 8)
 
 
@@ -316,7 +370,7 @@ def test_slide_optical_mpp(tmp_path, processed):
     p = tmp_path / "wsi.tif"
     write_pyramid(p, [np.zeros((70, 70, 3), np.uint8)], mpp=0.25)
     img = Image(processed.path)
-    img.set_optical(p)
+    img.link_optical(p)
     assert img.optical_mpp == pytest.approx((0.25, 0.25))
 
 
@@ -382,10 +436,10 @@ def test_close_releases_optical(tmp_path, processed):
     img = Image(processed.path)
     opt = tmp_path / "he.png"
     PILImage.new("RGB", (4, 3)).save(opt)
-    img.set_optical(opt)
+    img.link_optical(opt)
     assert img.optical is not None
     img.close()
-    assert img._optical is None
+    assert img._opticals == {}
 
 
 def test_tic_all_empty(tmp_path):

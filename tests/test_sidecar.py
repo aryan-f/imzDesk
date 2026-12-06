@@ -10,6 +10,7 @@ from imzdesk.sidecar import (
     LabelClass,
     LabelSet,
     OpticalLink,
+    OpticalLinks,
     SidecarPaths,
     atomic_write,
     load_yaml,
@@ -72,6 +73,19 @@ def test_label_classes():
 def test_optical_link():
     assert OpticalLink(path="he.png").mpp is None
     assert OpticalLink(path="he.png", mpp=[0.5, 0.25]).mpp == (0.5, 0.25)
+    assert OpticalLink(path="he.png").sidecar_prefix == ""
+    assert OpticalLink(path="he.png", id="he").sidecar_prefix == "he."
+    with pytest.raises(ValidationError):
+        OpticalLink(path="he.png", id="a/b")
+
+
+def test_optical_links():
+    single = OpticalLinks.model_validate({"path": "he.png", "mpp": [1.0, 1.0]})
+    assert len(single.links) == 1 and single.links[0].id is None
+    many = OpticalLinks(links=[OpticalLink(path="a.png", id="a"), OpticalLink(path="b.png")])
+    assert [link.path for link in many.links] == ["a.png", "b.png"]
+    with pytest.raises(ValidationError):
+        OpticalLinks(links=[OpticalLink(path="a.png", id="a"), OpticalLink(path="b.png", id="a")])
 
 
 def test_sidecar_paths(tmp_path):
@@ -82,7 +96,8 @@ def test_sidecar_paths(tmp_path):
         p.metadata: "slide.metadata.yaml",
         p.crop: "slide.crop.yaml",
         p.optical: "slide.optical.yaml",
-        p.registration: "slide.registration.npy",
+        p.registration(OpticalLink(path="he.png")): "slide.registration.npy",
+        p.registration(OpticalLink(path="he.png", id="he")): "slide.he.registration.npy",
         p.labels: "slide.labels.npy",
         p.label_classes: "slide.labels.yaml",
         p.file("landmarks.yaml"): "slide.landmarks.yaml",

@@ -112,6 +112,10 @@ class RgbParams(BaseModel):
     ----------
     method : {"pca", "tsne", "umap"}
         Dimension reduction to three channels.
+    features : {"bins", "ostanes", "dreams"}
+        What is reduced: binned spectra, or the embeddings of a foundation
+        model (:data:`ImzDeskLib.foundation.MODELS`), which ignore the binning
+        and normalisation settings.
     bin_width : float
         m/z bin width in Da.
     mz_range : tuple of float or None
@@ -137,6 +141,7 @@ class RgbParams(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     method: Literal["pca", "tsne", "umap"] = "pca"
+    features: Literal["bins", "ostanes", "dreams"] = "bins"
     bin_width: float = Field(default=1.0, gt=0)
     mz_range: tuple[float, float] | None = None
     normalization: Normalization = "tic"

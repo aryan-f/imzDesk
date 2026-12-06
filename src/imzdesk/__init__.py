@@ -3,7 +3,7 @@
 The central class is :class:`Image`. It reads an imzML/ibd pair quickly and
 with little memory, and exposes everything the imzDesk workbench stores next
 to the image: metadata, segmentation labels and their classes, the crop, the
-associated optical image and its registration.
+associated optical images and their registrations.
 
 Examples
 --------
@@ -15,9 +15,9 @@ Examples
 
 from importlib.metadata import PackageNotFoundError, version
 
-from imzdesk.image import Image, PixelSelection
+from imzdesk.image import Image, LinkedOptical, PixelSelection
 from imzdesk.optical import OpticalImage, open_optical
-from imzdesk.sidecar import Crop, ImageMetadata, LabelClass, OpticalLink
+from imzdesk.sidecar import Crop, ImageMetadata, LabelClass, OpticalLink, OpticalLinks
 from imzdesk.spatial import AffineTransform
 
 try:
@@ -31,8 +31,10 @@ __all__ = [
     "Image",
     "ImageMetadata",
     "LabelClass",
+    "LinkedOptical",
     "OpticalImage",
     "OpticalLink",
+    "OpticalLinks",
     "PixelSelection",
     "__version__",
     "open_optical",

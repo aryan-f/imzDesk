@@ -22,6 +22,13 @@ import slicer
 
 log = logging.getLogger(__name__)
 
+# Slicer logs Python at DEBUG level. numba (used by UMAP) then sends tens of
+# thousands of debug messages per fit from a worker thread into the error log,
+# which slows Slicer down and coincided with a crash; HTTP and file-lock
+# libraries are chatty while models download.
+for _name in ("numba", "httpx2", "httpcore2", "httpx", "httpcore", "urllib3", "filelock"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
+
 SEGMENT_PREFIX = "imzDesk_"
 WAND_BIN_WIDTH = 1.0
 MODULE_DIR = Path(__file__).resolve().parent
@@ -90,8 +97,8 @@ class ImzDesk(ScriptedLoadableModule):
         self.parent.contributors = ["Aryan Farahmand (Med-i Lab, Queen's University)"]
         self.parent.helpText = _(
             "Browse a workspace of imzML mass spectrometry images, view them as TIC, "
-            "ion or false-RGB images, register an optical image, paint semantic "
-            "segmentation labels and evaluate PCA-LDA classifiers. Everything is "
+            "ion or false-RGB images, register optical images, paint semantic "
+            "segmentation labels and evaluate PCA-LDA or foundation-model classifiers. Everything is "
             "stored in <code>.imzDesk</code> folders next to the images and can be "
             'read in Python with the <a href="https://pypi.org/project/imzdesk/">imzdesk</a> package.'
         )
@@ -577,8 +584,8 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.show_ion()
         elif self.logic.rgb_node is not None:
             self.logic.show_rgb()
-        else:
-            self.compute_rgb(self.display_page.rgb.params())
+        elif not self.compute_rgb(self.display_page.rgb.params()):
+            self.set_display("tic")  # dependencies declined: do not leave False RGB selected
 
     def set_colormap(self, name: str) -> None:
         from ImzDeskWidgets.common import set_setting
@@ -608,17 +615,46 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
 
         self._submit("display", _("Ion image at m/z {mz:g}…").format(mz=mz), work, done)
 
-    def compute_rgb(self, params) -> None:
+    def compute_rgb(self, params) -> bool:
+        """Render false RGB in the background; ``False`` when it cannot start."""
         from ImzDeskLib.features import false_rgb
+        from ImzDeskWidgets.foundation import ensure_foundation
+        from ImzDeskWidgets.rgb import ensure_umap
 
         if not self.has_image():
-            return
+            return False
+        # every path that renders false RGB checks its dependencies here
+        if params.method == "umap" and not ensure_umap():
+            return False
+        if params.features != "bins" and not ensure_foundation():
+            return False
         self.display_page.set_mode("rgb")
         logic = self.logic
         image, cache = logic.image, logic.cache
+        token = None
+        if params.features != "bins":
+            from ImzDeskLib.foundation import MODELS, has_embeddings
+            from ImzDeskWidgets.foundation import hf_token
+
+            token = hf_token()
+            card = MODELS[params.features]
+            what = _("{method} of {model} embeddings").format(
+                method=params.method.upper(), model=card.title
+            )
+            if not has_embeddings(cache, params.features):
+                what += " · " + _("embedding every spectrum first")
+        else:
+            what = params.method.upper()
 
         def work(job):
-            return false_rgb(image, cache, params, lambda f: job.report(f))
+            return false_rgb(
+                image,
+                cache,
+                params,
+                lambda f: job.report(f),
+                token=token,
+                status=lambda m: job.report(None, m),
+            )
 
         def done(rgb) -> None:
             logic.set_rgb(rgb, params)
@@ -626,9 +662,8 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             if self.display_page.mode.value == "rgb":
                 self.display_page.set_mode("rgb")
 
-        self._submit(
-            "display", _("False RGB ({method})…").format(method=params.method.upper()), work, done
-        )
+        self._submit("display", _("False RGB ({method})…").format(method=what), work, done)
+        return True
 
     def set_spectrum_visible(self, on: bool) -> None:
         from ImzDeskWidgets.common import set_setting
@@ -1983,7 +2018,7 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         entry = logic.workspace.scan()[0]
         self.assertEqual(entry.optical_candidates()[0].name, "s0_optical.png")
         logic.load(entry)
-        logic.image.set_optical(optical_path)
+        logic.image.link_optical(optical_path)
 
         data, downsample = logic.optical.read()
         self.assertEqual(data.shape, (60, 80, 3))
@@ -2019,6 +2054,24 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         self.assertEqual(logic.optical.msi_points.GetNumberOfControlPoints(), 3)
         self.assertEqual(load_landmarks(logic.image).kind, "affine")
         self.assertIsInstance(logic.image.transform, AffineTransform)
+
+        # a second optical image starts unregistered, without landmarks; switching
+        # back brings the first one's registration and landmarks back
+        second = path.with_name("s0_ihc.png")
+        PILImage.fromarray(pixels[::2, ::2].copy()).save(second)
+        logic.image.link_optical(second)
+        logic.optical.clear()
+        logic.optical.load(*logic.optical.read())
+        self.assertIsNone(logic.image.transform)
+        self.assertEqual(logic.optical.msi_points.GetNumberOfControlPoints(), 0)
+        logic.image.select_optical(optical_path)
+        logic.optical.clear()
+        logic.optical.load(*logic.optical.read())
+        self.assertEqual(logic.optical.msi_points.GetNumberOfControlPoints(), 3)
+        np.testing.assert_allclose(logic.image.transform.matrix, result.transform.matrix)
+        self.assertEqual(
+            [o.path.name for o in logic.image.opticals], ["s0_optical.png", "s0_ihc.png"]
+        )
         logic.close_image()
 
     def test_modeling(self):
@@ -2085,7 +2138,22 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         self.assertEqual(ion[4, 3], 1 + 10 * 4 + 3)
         widget.set_clip(5.0, 95.0)
         self.assertEqual(widget.logic.clip, (5.0, 95.0))
-        widget.compute_rgb(widget.display_page.rgb.params())
+        rgb = widget.display_page.rgb
+        self.assertEqual(rgb.params().features, "bins")
+        rgb.set_params(rgb.params().model_copy(update={"features": "ostanes"}))
+        self.assertEqual(rgb.params().features, "ostanes")
+        self.assertTrue(rgb.bins_box.isHidden())
+        import ImzDeskWidgets.foundation as foundation_widgets
+
+        ensure = foundation_widgets.ensure_foundation
+        foundation_widgets.ensure_foundation = lambda: False  # e.g. PyTorch declined
+        try:
+            self.assertFalse(widget.compute_rgb(rgb.params()))
+        finally:
+            foundation_widgets.ensure_foundation = ensure
+        rgb.set_params(rgb.params().model_copy(update={"features": "bins"}))
+        self.assertFalse(rgb.bins_box.isHidden())
+        widget.compute_rgb(rgb.params())
         self._wait(widget, lambda: widget.logic.rgb_node is not None)
         widget.set_display("tic")
         widget.set_spectrum_visible(True)
@@ -2144,6 +2212,22 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         widget.set_mode("modeling")
         self.assertEqual(widget.inspector.current, "experiment")
         self.assertEqual(widget.setup_page.images.rowCount, 1)
+        page = widget.setup_page
+        spec = page.spec()
+        self.assertEqual((spec.method, spec.probe.model), ("pca-lda", "ostanes"))
+        boxes = page.method_boxes
+        self.assertTrue(boxes["probe"].isHidden() and not boxes["pca-lda"].isHidden())
+        page.set_spec(
+            spec.model_copy(
+                update={
+                    "method": "probe",
+                    "probe": spec.probe.model_copy(update={"model": "dreams", "C": 0.5}),
+                }
+            )
+        )
+        spec = page.spec()
+        self.assertEqual((spec.method, spec.probe.model, spec.probe.C), ("probe", "dreams", 0.5))
+        self.assertTrue(boxes["pca-lda"].isHidden() and not boxes["probe"].isHidden())
         widget.set_mode("images")
         widget.next_image()
         self._wait(widget, lambda: widget.logic.entry.id == widget.entries[1].id)

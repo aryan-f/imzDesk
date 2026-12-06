@@ -23,7 +23,7 @@ from slicer.i18n import tr as _
 
 import slicer
 
-from .common import double_spin
+from .common import double_spin, reveal_path
 from .icons import icon
 from .inspector import Page
 from .style import Segmented, button, flat_button, form, hint, muted, section
@@ -328,21 +328,25 @@ class OpticalPage(Page):
         b = self.body
 
         # association ----------------------------------------------------------------------
-        self.remove_button = flat_button("trash-2", _("Remove the optical image from this MSI"))
-        b.addWidget(section(_("Image"), self.remove_button))
+        self.add_button = flat_button("plus", _("Link another optical image"))
+        self.remove_button = flat_button("trash-2", _("Unlink the shown optical image"))
+        b.addWidget(section(_("Images"), self.add_button, self.remove_button))
+        self.links = qt.QListWidget()
+        self.links.objectName = "OpticalLinks"
+        self.links.toolTip = _(
+            "Optical images linked to this MSI, each with its own registration. "
+            "Click one to show it."
+        )
+        self.links.setSizePolicy(qt.QSizePolicy.Preferred, qt.QSizePolicy.Fixed)
+        self.links.horizontalScrollBarPolicy = qt.Qt.ScrollBarAlwaysOff
+        self.links.contextMenuPolicy = qt.Qt.CustomContextMenu
+        b.addWidget(self.links)
         self.status = qt.QLabel()
         self.status.wordWrap = True
         b.addWidget(self.status)
         self.details = muted("")
         b.addWidget(self.details)
         fl = form()
-        file_row = qt.QHBoxLayout()
-        self.candidates = qt.QComboBox()
-        self.candidates.toolTip = _("Images next to the MSI; pick one to associate it")
-        self.browse_button = flat_button("folder-open", _("Choose another file…"))
-        file_row.addWidget(self.candidates, 1)
-        file_row.addWidget(self.browse_button)
-        fl.addRow(_("File"), file_row)
         mpp_row = qt.QHBoxLayout()
         self.mpp_x = double_spin(0, 1e5, 0, 0.1, 3)
         self.mpp_y = double_spin(0, 1e5, 0, 0.1, 3)
@@ -410,8 +414,9 @@ class OpticalPage(Page):
         self._save_timer.setInterval(700)
         self._save_timer.connect("timeout()", self.save)
 
-        self.candidates.connect("activated(int)", self._on_candidate)
-        self.browse_button.connect("clicked()", self._on_browse)
+        self.links.connect("itemClicked(QListWidgetItem*)", self._on_link_clicked)
+        self.links.connect("customContextMenuRequested(QPoint)", self._on_links_menu)
+        self.add_button.connect("clicked()", self._on_add)
         self.mpp_x.connect("valueChanged(double)", lambda v: self._on_mpp())
         self.mpp_y.connect("valueChanged(double)", lambda v: self._on_mpp())
         self.remove_button.connect("clicked()", self._on_remove)
@@ -435,27 +440,16 @@ class OpticalPage(Page):
         """Refresh after an image was opened or closed, or the optical image changed."""
         image = self.logic.image if self.logic else None
         has_image = image is not None
-        self.candidates.clear()
+        self._fill_links()
         self.mpp_x.blockSignals(True)
         self.mpp_y.blockSignals(True)
-        if has_image:
-            link = image.optical_link
-            current = image.optical_path
-            self.candidates.addItem(_("None"), "")
-            paths = list(self.logic.entry.optical_candidates())
-            if current is not None and all(p.resolve() != current.resolve() for p in paths):
-                paths.insert(0, current)
-            for p in paths:
-                self.candidates.addItem(icon("image"), p.name, str(p))
-                if current is not None and p.resolve() == current.resolve():
-                    self.candidates.setCurrentIndex(self.candidates.count - 1)
-            mpp = link.mpp if link and link.mpp else (0.0, 0.0)
-            self.mpp_y.value, self.mpp_x.value = mpp
+        link = image.optical_link if has_image else None
+        mpp = link.mpp if link and link.mpp else (0.0, 0.0)
+        self.mpp_y.value, self.mpp_x.value = mpp
         self.mpp_x.blockSignals(False)
         self.mpp_y.blockSignals(False)
-        has_optical = has_image and image.optical_path is not None
-        for w in (self.candidates, self.browse_button):
-            w.enabled = has_image
+        has_optical = link is not None
+        self.add_button.enabled = has_image
         for w in (self.mpp_x, self.mpp_y, self.remove_button):
             w.enabled = has_optical
         loaded = has_optical and self.view.loaded
@@ -475,6 +469,32 @@ class OpticalPage(Page):
         self._observe_points()
         self.refresh_table(save=False)
 
+    def _fill_links(self) -> None:
+        """List the linked images by name (a stable order), the shown one selected."""
+        self.links.blockSignals(True)
+        self.links.clear()
+        image = self.logic.image if self.logic else None
+        opticals = image.opticals if image is not None else []
+        for i, linked in enumerate(sorted(opticals, key=lambda o: o.path.name.lower())):
+            registered = linked.transform is not None
+            item = qt.QListWidgetItem(icon("image"), linked.path.name)
+            item.setData(qt.Qt.UserRole, str(linked.path))
+            item.setToolTip(
+                f"{linked.path}\n" + (_("Registered") if registered else _("Not registered"))
+            )
+            if not registered:
+                item.setForeground(qt.QBrush(qt.QColor("#C77700")))
+            self.links.addItem(item)
+            if linked.path == opticals[0].path:
+                self.links.setCurrentRow(i)
+                font = item.font()
+                font.setBold(True)
+                item.setFont(font)
+        rows = max(1, min(self.links.count, 5))
+        self.links.setFixedHeight(rows * max(self.links.sizeHintForRow(0), 22) + 6)
+        self.links.visible = bool(opticals)
+        self.links.blockSignals(False)
+
     def _describe(self) -> None:
         image = self.logic.image if self.logic else None
         if image is None:
@@ -482,8 +502,11 @@ class OpticalPage(Page):
             self.details.text = ""
             return
         if image.optical_path is None:
-            self.status.text = _("No optical image associated.")
-            self.details.text = _("Pick a file below. Images next to the MSI are suggested.")
+            self.status.text = _("No optical image linked.")
+            self.details.text = _(
+                "Click + to link one. Images next to the MSI are suggested; an MSI can have "
+                "several, each registered on its own."
+            )
             return
         try:
             optical = image.optical
@@ -504,13 +527,21 @@ class OpticalPage(Page):
         self.details.text = ", ".join(t for t in (f"{w} × {h} px", res, levels) if t)
 
     # -- association -----------------------------------------------------------------------
-    def _on_candidate(self, index: int) -> None:
-        path = self.candidates.itemData(index)
-        if not path:
-            if self.logic.image is not None and self.logic.image.optical_path is not None:
-                self._on_remove()
+    def _on_add(self) -> None:
+        image = self.logic.image
+        if image is None:
             return
-        self.associate(path)
+        linked = {o.path.resolve() for o in image.opticals}
+        menu = qt.QMenu(self.add_button)
+        for p in self.logic.entry.optical_candidates():
+            if p.resolve() not in linked:
+                action = menu.addAction(icon("image"), p.name)
+                action.connect("triggered()", lambda p=p: self.associate(str(p)))
+        if not menu.isEmpty():
+            menu.addSeparator()
+        browse = menu.addAction(icon("folder-open"), _("Choose a file…"))
+        browse.connect("triggered()", self._on_browse)
+        menu.exec_(self.add_button.mapToGlobal(qt.QPoint(0, self.add_button.height)))
 
     def _on_browse(self) -> None:
         image = self.logic.image
@@ -528,6 +559,36 @@ class OpticalPage(Page):
         if path:
             self.associate(path)
 
+    def _on_link_clicked(self, item) -> None:
+        self.show_link(item.data(qt.Qt.UserRole))
+
+    def show_link(self, path: str) -> None:
+        """Show another linked optical image, with its own registration."""
+        image = self.logic.image
+        if image is None or not path:
+            return
+        if image.optical_path is not None and Path(path) == image.optical_path:
+            return
+        self.flush()  # landmarks being edited belong to the image shown so far
+        image.select_optical(path)
+        self.view.clear()
+        self.c.optical_changed()
+
+    def _on_links_menu(self, pos) -> None:
+        item = self.links.itemAt(pos)
+        if item is None:
+            return
+        path = item.data(qt.Qt.UserRole)
+        menu = qt.QMenu(self.links)
+        show = menu.addAction(icon("eye"), _("Show"))
+        show.connect("triggered()", lambda: self.show_link(path))
+        reveal = menu.addAction(icon("folder-symlink"), _("Show in folder"))
+        reveal.connect("triggered()", lambda: reveal_path(path))
+        menu.addSeparator()
+        remove = menu.addAction(icon("trash-2"), _("Unlink…"))
+        remove.connect("triggered()", lambda: self.unlink(path))
+        menu.exec_(self.links.viewport().mapToGlobal(pos))
+
     def _mpp_override(self):
         y, x = self.mpp_y.value, self.mpp_x.value
         return (y, x) if y > 0 and x > 0 else None
@@ -544,50 +605,47 @@ class OpticalPage(Page):
             return
         if (self.mpp_x.value > 0) != (self.mpp_y.value > 0):
             return  # wait for both
-        self.associate(str(image.optical_path), keep_registration=True)
+        self.associate(str(image.optical_path), mpp=override)
 
-    def associate(self, path: str, keep_registration: bool = False) -> None:
+    def associate(self, path: str, mpp=None) -> None:
+        """Link an optical image (or update the shown one's pixel size) and show it."""
         image = self.logic.image
         if image is None or not path:
             return
-        same = (
-            image.optical_path is not None and Path(path).resolve() == image.optical_path.resolve()
-        )
-        if (
-            not same
-            and image.transform is not None
-            and not slicer.util.confirmOkCancelDisplay(
-                _("Associating a different file discards the current registration.")
-            )
-        ):
-            self.update()
-            return
+        self.flush()
         with slicer.util.tryWithErrorDisplay(
             _("Could not open the optical image."), waitCursor=True
         ):
             from imzdesk import open_optical
 
             open_optical(path).close()  # fail early on unreadable files
-            transform = image.transform if (same and keep_registration) else None
-            image.set_optical(path, self._mpp_override())
-            if transform is not None and image.transform is None:
-                image.save_transform(transform)
+            image.link_optical(path, mpp)
             self.view.clear()
             self.c.optical_changed()
 
     def _on_remove(self) -> None:
         image = self.logic.image
-        if image is None or image.optical_path is None:
-            return
-        if not slicer.util.confirmOkCancelDisplay(
-            _("Remove the optical image from this MSI? Its registration is deleted too.")
-        ):
-            self.update()
-            return
+        if image is not None and image.optical_path is not None:
+            self.unlink(str(image.optical_path))
+
+    def unlink(self, path: str) -> None:
+        """Unlink an optical image after confirmation, deleting its registration."""
         from ImzDeskLib.registration import save_landmarks
 
-        image.set_optical(None)
-        save_landmarks(image, None)
+        image = self.logic.image
+        if image is None:
+            return
+        if not slicer.util.confirmOkCancelDisplay(
+            _("Unlink {name} from this MSI? Its registration and landmarks are deleted.").format(
+                name=Path(path).name
+            )
+        ):
+            return
+        self.flush()
+        self._save_timer.stop()
+        link = next(o.link for o in image.opticals if str(o.path) == path)
+        save_landmarks(image, None, link)
+        image.unlink_optical(link)
         self.view.clear()
         self.c.optical_changed()
 

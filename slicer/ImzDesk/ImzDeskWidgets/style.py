@@ -240,6 +240,20 @@ def form() -> qt.QFormLayout:
     return f
 
 
+def align_labels(*layouts) -> None:
+    """Give the label columns of several form layouts one width, so they line up."""
+    labels = []
+    for lay in layouts:
+        for row in range(lay.rowCount()):
+            item = lay.itemAt(row, qt.QFormLayout.LabelRole)
+            if item is not None and item.widget() is not None:
+                labels.append(item.widget())
+    width = max((w.sizeHint.width() for w in labels), default=0)
+    for w in labels:
+        w.setMinimumWidth(width)
+        w.alignment = qt.Qt.AlignRight | qt.Qt.AlignVCenter
+
+
 def swatch(color: str, size: int = 12) -> qt.QIcon:
     """A rounded colour square."""
     pm = qt.QPixmap(size * 2, size * 2)

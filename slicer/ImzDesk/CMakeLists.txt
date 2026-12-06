@@ -8,6 +8,7 @@ set(MODULE_PYTHON_SCRIPTS
   ImzDeskLib/cache.py
   ImzDeskLib/deepzoom.py
   ImzDeskLib/features.py
+  ImzDeskLib/foundation.py
   ImzDeskLib/geometry.py
   ImzDeskLib/jobs.py
   ImzDeskLib/metrics.py
@@ -20,6 +21,7 @@ set(MODULE_PYTHON_SCRIPTS
   ImzDeskWidgets/browser.py
   ImzDeskWidgets/common.py
   ImzDeskWidgets/display.py
+  ImzDeskWidgets/foundation.py
   ImzDeskWidgets/icons.py
   ImzDeskWidgets/inspector.py
   ImzDeskWidgets/labels.py

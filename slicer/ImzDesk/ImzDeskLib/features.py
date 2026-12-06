@@ -72,11 +72,24 @@ def ion_image(image: Image, mz: float, tolerance: float) -> np.ndarray:
     return image.raster(values)
 
 
-def false_rgb(image: Image, cache: ImageCache, params: RgbParams, progress=None) -> np.ndarray:
+def false_rgb(
+    image: Image,
+    cache: ImageCache,
+    params: RgbParams,
+    progress=None,
+    *,
+    encoder=None,
+    token: str | None = None,
+    status=None,
+) -> np.ndarray:
     """False-RGB rendering of an image, cached per parameter set and crop.
 
     Only pixels inside the crop are embedded (and set the colour scaling);
-    everything else is black.
+    everything else is black. With ``params.features`` naming a foundation
+    model, its embeddings (computed and cached on first use, see
+    :func:`ImzDeskLib.foundation.embeddings`) are reduced instead of binned
+    spectra; ``encoder``, ``token`` and ``status`` (a callable taking a message
+    for each stage) are passed on to it.
 
     Returns
     -------
@@ -87,12 +100,29 @@ def false_rgb(image: Image, cache: ImageCache, params: RgbParams, progress=None)
         if progress is not None:
             progress(min(1.0, f))
 
-    key = _digest({"params": params.model_dump(mode="json"), "crop": _crop_key(image)})
+    dump = params.model_dump(mode="json")
+    if params.features == "bins":
+        del dump["features"]  # keeps keys of renderings made before embeddings existed
+    else:
+        from .foundation import MODELS, cache_name
+
+        for k in ("bin_width", "mz_range", "normalization", "log"):
+            del dump[k]
+        dump["features"] = cache_name(MODELS[params.features])
+    key = _digest({"params": dump, "crop": _crop_key(image)})
 
     def compute() -> np.ndarray:
-        X = binned(image, cache, params.bin_width, params.mz_range, lambda f: report(0.5 * f))
         idx = image.select(image.crop_mask).indices
-        rows = normalize_rows(X[idx], params.normalization, log=params.log)
+        if params.features == "bins":
+            X = binned(image, cache, params.bin_width, params.mz_range, lambda f: report(0.5 * f))
+            rows = normalize_rows(X[idx], params.normalization, log=params.log)
+        else:
+            from .foundation import embeddings
+
+            X = embeddings(
+                image, cache, params.features, encoder, lambda f: report(0.5 * f), token, status
+            )
+            rows = np.asarray(X[idx], dtype=np.float32)
         report(0.55)
         emb = reduce_to_rgb(
             rows,

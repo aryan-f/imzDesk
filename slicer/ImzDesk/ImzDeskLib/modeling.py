@@ -1,4 +1,7 @@
-"""PCA-LDA segmentation experiments over a workspace.
+"""Segmentation experiments over a workspace.
+
+Two methods: PCA-LDA on binned spectra, and a linear probe (logistic
+regression) on foundation-model embeddings (:mod:`ImzDeskLib.foundation`).
 
 Runs are stored in ``<workspace>/.imzDesk/runs/<id>/``: ``spec.yaml`` (what was
 run), ``report.yaml`` (metrics), ``meta.yaml`` (name and notes) and
@@ -35,11 +38,35 @@ log = logging.getLogger(__name__)
 Progress = Callable[[float, str], None]
 
 
+class ProbeSpec(BaseModel):
+    """Settings of the foundation model + linear probe method.
+
+    Attributes
+    ----------
+    model : {"ostanes", "dreams"}
+        Encoder (:data:`ImzDeskLib.foundation.MODELS`).
+    C : float
+        Inverse L2 regularisation strength of the logistic regression.
+    max_iter : int
+        Iteration limit of the solver.
+    standardize : bool
+        Standardise embeddings with the training mean and deviation.
+    """
+
+    model: Literal["ostanes", "dreams"] = "ostanes"
+    C: float = Field(default=1.0, gt=0)
+    max_iter: int = Field(default=5000, ge=1)
+    standardize: bool = True
+
+
 class ExperimentSpec(BaseModel):
     """What to train and how to evaluate it.
 
     Attributes
     ----------
+    method : {"pca-lda", "probe"}
+        PCA-LDA on binned spectra, or a linear probe on foundation-model
+        embeddings.
     images : list of str
         Image ids taking part (training and evaluation).
     validation : {"kfold", "holdout"}
@@ -58,6 +85,8 @@ class ExperimentSpec(BaseModel):
         Spectrum normalisation.
     pca_variance : float
         Fraction of variance PCA retains, in ``(0, 1]``.
+    probe : ProbeSpec
+        Linear-probe settings.
     shots : int or None
         Few-shot training: at most this many pixels per class.
     balance : bool
@@ -66,7 +95,7 @@ class ExperimentSpec(BaseModel):
         Seed for sampling.
     """
 
-    method: Literal["pca-lda"] = "pca-lda"
+    method: Literal["pca-lda", "probe"] = "pca-lda"
     images: list[str]
     validation: Literal["kfold", "holdout"] = "kfold"
     k: int = Field(default=5, ge=2)
@@ -76,6 +105,7 @@ class ExperimentSpec(BaseModel):
     mz_range: tuple[float, float] | None = None
     normalization: Literal["tic", "rms", "max", "none"] = "tic"
     pca_variance: float = Field(default=0.95, gt=0, le=1)
+    probe: ProbeSpec = Field(default_factory=ProbeSpec)
     shots: int | None = Field(default=None, ge=1)
     balance: bool = False
     seed: int = 0
@@ -137,6 +167,19 @@ def make_pca_lda(normalization: str = "tic", pca_variance: float = 0.95):
     )
 
 
+def make_linear_probe(C: float = 1.0, *, standardize: bool = True, max_iter: int = 5000):
+    """``[standardise →] one-vs-rest logistic regression`` as a scikit-learn pipeline."""
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.multiclass import OneVsRestClassifier
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    steps = [("scale", StandardScaler())] if standardize else []
+    logistic = LogisticRegression(solver="liblinear", C=C, max_iter=max_iter)
+    steps.append(("logistic", OneVsRestClassifier(logistic)))
+    return Pipeline(steps)
+
+
 def sample_shots(y: np.typing.ArrayLike, shots: int, seed: int = 0) -> np.ndarray:
     """Sorted indices of at most ``shots`` random samples of every class."""
     y = np.asarray(y)
@@ -182,6 +225,7 @@ class ExperimentResult:
     report: SegmentationReport
     per_image: dict[str, SegmentationReport]
     warnings: list[str] = field(default_factory=list)
+    provenance: dict[str, str] = field(default_factory=dict)
     name: str = ""
     notes: str = ""
     created: float = field(default_factory=time.time)
@@ -214,6 +258,7 @@ class ExperimentResult:
             "id": self.id,
             "created": self.created,
             "warnings": self.warnings,
+            "provenance": self.provenance,
             "report": self.report.to_dict(),
             "per_image": {k: v.to_dict() for k, v in self.per_image.items()},
             "folds": [
@@ -284,6 +329,7 @@ class ExperimentResult:
             report=SegmentationReport.from_dict(data["report"]),
             per_image={k: SegmentationReport.from_dict(v) for k, v in data["per_image"].items()},
             warnings=data.get("warnings") or [],
+            provenance={str(k): str(v) for k, v in (data.get("provenance") or {}).items()},
             name=str(meta.get("name") or ""),
             notes=str(meta.get("notes") or ""),
             created=data.get("created", 0.0),
@@ -311,7 +357,7 @@ def list_runs(directory: str | Path) -> list[ExperimentResult]:
 
 
 class Experiment:
-    """Train PCA-LDA pixel classifiers on labeled images and evaluate them.
+    """Train pixel classifiers on labeled images and evaluate them.
 
     Ground truth is each image's label raster (inside its crop); subjects come
     from the ``Subject ID`` metadata (an image without one is its own subject).
@@ -326,15 +372,31 @@ class Experiment:
         ``.imzML`` and ``.ibd`` path of every image id in the spec.
     runs : Path
         Where runs are stored (:func:`runs_dir`).
+    encoder : callable, optional
+        Probe runs: returns the encoder, called only when an image's
+        embeddings are not cached yet. Defaults to
+        :meth:`ImzDeskLib.foundation.SpectrumEncoder.load`.
+    token : str, optional
+        Hugging Face token for the default encoder.
     """
 
-    def __init__(self, spec: ExperimentSpec, paths: dict[str, tuple[Path, Path]], runs: Path):
+    def __init__(
+        self,
+        spec: ExperimentSpec,
+        paths: dict[str, tuple[Path, Path]],
+        runs: Path,
+        *,
+        encoder: Callable | None = None,
+        token: str | None = None,
+    ):
         missing = [i for i in spec.images if i not in paths]
         if missing:
             raise KeyError(f"unknown images: {', '.join(missing)}")
         self.spec = spec
         self.paths = paths
         self.runs = Path(runs)
+        self.encoder = encoder
+        self.token = token
 
     def folds(
         self, subjects: dict[str, str]
@@ -398,28 +460,11 @@ class Experiment:
         subjects = {i: (img.metadata.subject_id or "").strip() or i for i, img in images.items()}
         splits, notes = self.folds(subjects)
 
-        if spec.mz_range is not None:
-            mz_range = spec.mz_range
-        else:
-            lo = min(img.mz_range[0] for img in images.values())
-            hi = max(img.mz_range[1] for img in images.values())
-            w = spec.bin_width
-            mz_range = (
-                math.floor(lo / w) * w,
-                max(math.ceil(hi / w) * w, math.floor(lo / w) * w + w),
-            )
-        features = {}
-        for n, (i, (img, cache)) in enumerate(opened.items()):
-            report(0.4 * n / len(opened), f"Binning {img.name}")
-            features[i] = binned(
-                img,
-                cache,
-                spec.bin_width,
-                mz_range,
-                lambda f, n=n, name=img.name: report(
-                    0.4 * (n + f) / len(opened), f"Binning {name}"
-                ),
-            )
+        features = (
+            self._embeddings(opened, report)
+            if spec.method == "probe"
+            else self._binned(opened, report)
+        )
 
         labeled = {}
         for i, img in images.items():
@@ -453,7 +498,11 @@ class Experiment:
                 X_train, y_train = X_train[keep], y_train[keep]
             if np.unique(y_train).size < 2:
                 raise ValueError(f"fold {fi + 1}: training pixels cover fewer than two classes")
-            model = make_pca_lda(spec.normalization, spec.pca_variance)
+            if spec.method == "probe":
+                p = spec.probe
+                model = make_linear_probe(p.C, standardize=p.standardize, max_iter=p.max_iter)
+            else:
+                model = make_pca_lda(spec.normalization, spec.pca_variance)
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 model.fit(X_train, y_train)
@@ -480,7 +529,11 @@ class Experiment:
                     train=train,
                     test=test,
                     report=segmentation_report(t, p, spec.classes),
-                    n_components=int(model.named_steps["pca"].n_components_),
+                    n_components=(
+                        int(model.named_steps["pca"].n_components_)
+                        if "pca" in model.named_steps
+                        else int(X_train.shape[1])
+                    ),
                     n_train=int(y_train.size),
                 )
             )
@@ -494,11 +547,76 @@ class Experiment:
             report=pooled,
             per_image=per_image,
             warnings=notes,
+            provenance=self._provenance(),
         )
         if save:
             result.save(self.runs)
         report(1.0, "Done")
         return result
+
+    def _binned(self, opened, report: Progress) -> dict[str, np.ndarray]:
+        spec = self.spec
+        if spec.mz_range is not None:
+            mz_range = spec.mz_range
+        else:
+            lo = min(img.mz_range[0] for img, _ in opened.values())
+            hi = max(img.mz_range[1] for img, _ in opened.values())
+            w = spec.bin_width
+            mz_range = (
+                math.floor(lo / w) * w,
+                max(math.ceil(hi / w) * w, math.floor(lo / w) * w + w),
+            )
+        features = {}
+        for n, (i, (img, cache)) in enumerate(opened.items()):
+            report(0.4 * n / len(opened), f"Binning {img.name}")
+            features[i] = binned(
+                img,
+                cache,
+                spec.bin_width,
+                mz_range,
+                lambda f, n=n, name=img.name: report(
+                    0.4 * (n + f) / len(opened), f"Binning {name}"
+                ),
+            )
+        return features
+
+    def _embeddings(self, opened, report: Progress) -> dict[str, np.ndarray]:
+        from .foundation import MODELS, embeddings
+
+        title = MODELS[self.spec.probe.model].title
+        features = {}
+        for n, (i, (img, cache)) in enumerate(opened.items()):
+            report(0.4 * n / len(opened), f"Embedding {img.name} with {title}")
+            features[i] = embeddings(
+                img,
+                cache,
+                self.spec.probe.model,
+                encoder=self.encoder,
+                progress=lambda f, n=n, name=img.name: report(
+                    0.4 * (n + f) / len(opened), f"Embedding {name} with {title}"
+                ),
+                token=self.token,
+                status=lambda m, n=n: report(0.4 * n / len(opened), m),
+            )
+        return features
+
+    def _provenance(self) -> dict[str, str]:
+        from importlib.metadata import PackageNotFoundError, version
+
+        out = {}
+        if self.spec.method == "probe":
+            from .foundation import MODELS
+
+            card = MODELS[self.spec.probe.model]
+            out.update(model=card.name, repo=card.repo, revision=card.revision)
+        for dist in ("imzdesk", "scikit-learn", "torch", "transformers"):
+            if self.spec.method != "probe" and dist in ("torch", "transformers"):
+                continue
+            try:
+                out[dist] = version(dist)
+            except PackageNotFoundError:
+                pass
+        return out
 
     @staticmethod
     def _predict(model, X: np.ndarray, step: int = 50_000) -> np.ndarray:

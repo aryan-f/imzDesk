@@ -10,6 +10,7 @@ from slicer.i18n import tr as _
 
 import slicer
 
+from .foundation import ask_hf_token
 from .icons import icon
 from .style import ACCENT, DANGER, SUCCESS, stylesheet
 
@@ -175,6 +176,8 @@ class MainToolBar(qt.QToolBar):
         self.recent_menu = m.addMenu(icon("folder"), _("Recent workspaces"))
         self.recent_menu.connect("aboutToShow()", self._fill_recent)
         m.addAction(icon("refresh-cw"), _("Rescan workspace"), self.c.refresh_workspace)
+        m.addSeparator()
+        m.addAction(_("Hugging Face token…"), ask_hf_token)
         m.addSeparator()
         m.addAction(icon("info"), _("Keyboard shortcuts"), self.c.show_shortcuts)
         m.addAction(icon("book-open"), _("Documentation"), self.c.open_docs)

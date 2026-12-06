@@ -9,7 +9,7 @@ set(EXTENSION_CONTRIBUTORS "Aryan Farahmand (Med-i Lab, Queen's University)")
 set(EXTENSION_DESCRIPTION "Inspect, register, annotate and model mass spectrometry images (imzML).")
 set(EXTENSION_ICONURL "https://raw.githubusercontent.com/aryan-f/imzDesk/main/slicer/ImzDesk/Resources/Icons/ImzDesk.png")
 set(EXTENSION_SCREENSHOTURLS "")
-set(EXTENSION_DEPENDS "NA")
+set(EXTENSION_DEPENDS PyTorch)  # torch for the foundation models
 
 #-----------------------------------------------------------------------------
 # Extension dependencies

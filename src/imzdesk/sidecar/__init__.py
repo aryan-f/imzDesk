@@ -7,7 +7,14 @@ writes are atomic, so a crash never leaves a half-written file.
 """
 
 from imzdesk.sidecar.io import atomic_write, load_yaml, save_array, save_yaml
-from imzdesk.sidecar.models import Crop, ImageMetadata, LabelClass, LabelSet, OpticalLink
+from imzdesk.sidecar.models import (
+    Crop,
+    ImageMetadata,
+    LabelClass,
+    LabelSet,
+    OpticalLink,
+    OpticalLinks,
+)
 from imzdesk.sidecar.paths import SIDECAR_DIR, SidecarPaths
 
 __all__ = [
@@ -17,6 +24,7 @@ __all__ = [
     "LabelClass",
     "LabelSet",
     "OpticalLink",
+    "OpticalLinks",
     "SidecarPaths",
     "atomic_write",
     "load_yaml",

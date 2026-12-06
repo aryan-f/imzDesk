@@ -9,7 +9,8 @@ from slicer.i18n import tr as _
 import slicer
 
 from .common import ask_text, double_spin, int_spin, json_setting, set_json_setting
-from .style import flat_button, primary_button
+from .style import align_labels, flat_button, primary_button
+from .style import form as plain_form
 
 PRESETS_KEY = "RgbPresets"
 LAST_KEY = "RgbParams"
@@ -79,9 +80,29 @@ class RgbPanel:
         for key, label in METHOD_LABELS.items():
             self.method_combo.addItem(label, key)
         form.addRow(_("Method"), self.method_combo)
+        from ImzDeskLib.foundation import MODELS
+
+        self.features_combo = qt.QComboBox()
+        self.features_combo.addItem(_("Binned spectra"), "bins")
+        for card in MODELS.values():
+            self.features_combo.addItem(_("{model} embeddings").format(model=card.title), card.name)
+            self.features_combo.setItemData(
+                self.features_combo.count - 1, card.description, qt.Qt.ToolTipRole
+            )
+        self.features_combo.toolTip = _(
+            "Reduce binned spectra, or the embeddings of a pretrained foundation model "
+            "(computed once per image, then cached)"
+        )
+        form.addRow(_("Features"), self.features_combo)
+        self.bins_box = qt.QWidget()
+        bins_form = plain_form()
+        self.bins_box.setLayout(bins_form)
+        form.addRow(self.bins_box)
+        add = bins_form.addRow
+
         self.bin_spin = double_spin(0.001, 100, 1.0, 0.1, 3)
         self.bin_spin.suffix = " Da"
-        form.addRow(_("Bin width"), self.bin_spin)
+        add(_("Bin width"), self.bin_spin)
         mz_row = qt.QHBoxLayout()
         self.mz_lo = double_spin(0, 1e6, 0, 10, 2)
         self.mz_hi = double_spin(0, 1e6, 0, 10, 2)
@@ -90,13 +111,13 @@ class RgbPanel:
         mz_row.addWidget(self.mz_lo)
         mz_row.addWidget(qt.QLabel("–"))
         mz_row.addWidget(self.mz_hi)
-        form.addRow(_("m/z range"), mz_row)
+        add(_("m/z range"), mz_row)
         self.norm_combo = qt.QComboBox()
         for key, label in NORM_LABELS.items():
             self.norm_combo.addItem(label, key)
-        form.addRow(_("Normalisation"), self.norm_combo)
+        add(_("Normalisation"), self.norm_combo)
         self.log_check = qt.QCheckBox(_("log(1 + x) after normalising"))
-        form.addRow("", self.log_check)
+        add("", self.log_check)
 
         self.advanced = ctk.ctkCollapsibleGroupBox()
         self.advanced.title = _("Advanced")
@@ -121,6 +142,7 @@ class RgbPanel:
         self.seed_spin = int_spin(0, 2**31 - 1, 0)
         adv.addRow(_("Seed"), self.seed_spin)
         form.addRow(self.advanced)
+        align_labels(form, bins_form)
 
         self.compute_button = primary_button(_("Compute false RGB"), "sparkles")
         form.addRow(self.compute_button)
@@ -138,6 +160,8 @@ class RgbPanel:
         else:
             self.set_params(self.presets[DEFAULT_PRESET])
 
+        self.features_combo.connect("currentIndexChanged(int)", self._on_features)
+        self._on_features()
         self.preset_combo.connect("activated(int)", self._on_preset)
         self.save_preset_button.connect("clicked()", self._on_save_preset)
         self.delete_preset_button.connect("clicked()", self._on_delete_preset)
@@ -151,6 +175,7 @@ class RgbPanel:
         lo, hi = self.mz_lo.value, self.mz_hi.value
         return RgbParams(
             method=self.method_combo.currentData,
+            features=self.features_combo.currentData,
             bin_width=self.bin_spin.value,
             mz_range=(lo, hi) if lo > 0 and hi > 0 else None,
             normalization=self.norm_combo.currentData,
@@ -166,6 +191,7 @@ class RgbPanel:
     def set_params(self, p) -> None:
         """Show ``p`` in the form."""
         self.method_combo.setCurrentIndex(self.method_combo.findData(p.method))
+        self.features_combo.setCurrentIndex(self.features_combo.findData(p.features))
         self.bin_spin.value = p.bin_width
         self.mz_lo.value, self.mz_hi.value = p.mz_range or (0.0, 0.0)
         self.norm_combo.setCurrentIndex(self.norm_combo.findData(p.normalization))
@@ -178,6 +204,9 @@ class RgbPanel:
         self.seed_spin.value = p.seed
         name = next((n for n, q in self.presets.items() if q == p), None)
         self.preset_combo.setCurrentIndex(self.preset_combo.findText(name) if name else -1)
+
+    def _on_features(self, *_args) -> None:
+        self.bins_box.visible = self.features_combo.currentData == "bins"
 
     # -- presets ---------------------------------------------------------------------------
     def _fill_presets(self) -> None:
@@ -227,8 +256,6 @@ class RgbPanel:
             params = self.params()
         except Exception as exc:
             slicer.util.errorDisplay(_("Invalid parameters: {error}").format(error=exc))
-            return
-        if params.method == "umap" and not ensure_umap():
             return
         set_json_setting(LAST_KEY, params.model_dump(mode="json"))
         self.on_compute(params)

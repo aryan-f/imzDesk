@@ -409,70 +409,141 @@ Persist the classes without touching the raster (e.g. to rename one).
 
 - **`classes`** : `list of LabelClass` — New classes.
 
+### `Image.optical_links` <Badge type='info' text='property' /> {#image-optical_links}
+
+Type: `list[OpticalLink]`
+
+The associated optical images as stored, most recently selected first.
+
+### `Image.opticals` <Badge type='info' text='property' /> {#image-opticals}
+
+Type: `list[LinkedOptical]`
+
+Every associated optical image, most recently selected first.
+
+`opticals[0]` is the one last picked in the workbench, the one
+`optical`, `optical_mpp` and `transform` refer to.
+Each comes with its own registration.
+
+**Examples**
+
+```python
+>>> for linked in img.opticals:
+...     print(linked.path.name, linked.transform is not None)
+```
+
 ### `Image.optical_link` <Badge type='info' text='property' /> {#image-optical_link}
 
 Type: `OpticalLink | None`
 
-The associated optical image, as stored, or `None`.
+The current optical image's link, as stored, or `None`.
 
 ### `Image.optical_path` <Badge type='info' text='property' /> {#image-optical_path}
 
 Type: `Path | None`
 
-Absolute path of the associated optical image, or `None`.
+Absolute path of the current optical image, or `None`.
 
 ### `Image.optical` <Badge type='info' text='property' /> {#image-optical}
 
 Type: `OpticalImage | None`
 
-The associated optical image, opened on first access, or `None`.
+The current optical image, opened on first access, or `None`.
 
 ### `Image.optical_mpp` <Badge type='info' text='property' /> {#image-optical_mpp}
 
 Type: `tuple[float, float] | None`
 
-Optical level-0 resolution: the stored override, else the file's own.
+Current optical image's level-0 resolution: the stored override, else the file's own.
 
-### `Image.set_optical()` {#image-set_optical}
+### `Image.link_optical()` {#image-link_optical}
 
 ```python
-set_optical(
-    path: str | os.PathLike | None,
+link_optical(
+    path: str | os.PathLike,
     mpp: tuple[float, float] | None = None,
-) -> None
+) -> LinkedOptical
 ```
 
-Associate (or, with `None`, dissociate) an optical image.
+Associate an optical image and make it the current one.
 
-Switching to a different optical image, or removing it, deletes the
-registration, which no longer applies.
+An image already linked is moved to the front, keeping its
+registration; `mpp` replaces its resolution override. Other links
+and their registrations are kept.
 
 **Parameters**
 
-- **`path`** : `path-like or None` — Optical image file.
+- **`path`** : `path-like` — Optical image file.
 - **`mpp`** : `tuple of float` — Resolution override `(y_mpp, x_mpp)`.
+
+**Returns**
+
+- `LinkedOptical`
 
 **Raises**
 
 - `FileNotFoundError` — If `path` is not a file.
 
+### `Image.select_optical()` {#image-select_optical}
+
+```python
+select_optical(which: LinkRef) -> LinkedOptical
+```
+
+Make an already linked optical image the current one.
+
+**Parameters**
+
+- **`which`** : `(LinkedOptical, OpticalLink, str or path-like)` — The link, its id or the optical image's path.
+
+**Returns**
+
+- `LinkedOptical`
+
+**Raises**
+
+- `KeyError` — If it is not linked.
+
+### `Image.unlink_optical()` {#image-unlink_optical}
+
+```python
+unlink_optical(which: LinkRef | None = None) -> None
+```
+
+Remove an optical image (default: the current one) and its registration.
+
+The next most recently selected one becomes current.
+
+**Parameters**
+
+- **`which`** : `(LinkedOptical, OpticalLink, str or path-like)` — The link, its id or the optical image's path.
+
+**Raises**
+
+- `KeyError` — If it is not linked.
+
 ### `Image.transform` <Badge type='info' text='property' /> {#image-transform}
 
 Type: `AffineTransform | None`
 
-Registration, optical level-0 pixels → MSI pixels, or `None`.
+Registration of the current optical image (level-0 pixels → MSI pixels), or `None`.
 
 ### `Image.save_transform()` {#image-save_transform}
 
 ```python
-save_transform(transform: AffineTransform | None) -> None
+save_transform(transform: AffineTransform | None, which: LinkRef | None = None) -> None
 ```
 
-Persist (or with `None`, delete) the registration.
+Persist (or with `None`, delete) the registration of an optical image.
 
 **Parameters**
 
 - **`transform`** : `AffineTransform or None` — Optical level-0 pixels → MSI pixels.
+- **`which`** : `(LinkedOptical, OpticalLink, str or path-like)` — The optical image registered; defaults to the current one.
+
+**Raises**
+
+- `KeyError` — If no optical image is linked, or `which` is not.
 
 ### `Image.close()` {#image-close}
 
@@ -481,6 +552,47 @@ close() -> None
 ```
 
 Release the memory map and the optical image. Safe to call more than once.
+
+## `LinkedOptical` {#linkedoptical}
+
+```python
+class LinkedOptical(image: Image, link: OpticalLink)
+```
+
+An optical image associated with an `Image`, with its registration.
+
+Obtained from `Image.opticals`; not created directly.
+
+**Attributes**
+
+- **`link`** : `OpticalLink` — The stored association.
+- **`path`** : `Path` — Absolute path of the optical image.
+
+### `LinkedOptical.id` <Badge type='info' text='property' /> {#linkedoptical-id}
+
+Type: `str | None`
+
+Identifier naming the link's sidecar files.
+
+### `LinkedOptical.open()` {#linkedoptical-open}
+
+```python
+open() -> OpticalImage
+```
+
+Return the optical image, opened on first use and closed with the `Image`.
+
+### `LinkedOptical.mpp` <Badge type='info' text='property' /> {#linkedoptical-mpp}
+
+Type: `tuple[float, float] | None`
+
+Level-0 resolution `(y_mpp, x_mpp)`: the stored override, else the file's own.
+
+### `LinkedOptical.transform` <Badge type='info' text='property' /> {#linkedoptical-transform}
+
+Type: `AffineTransform | None`
+
+Registration, optical level-0 pixels → MSI pixels, or `None`.
 
 ## `PixelSelection` {#pixelselection}
 

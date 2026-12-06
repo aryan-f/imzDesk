@@ -1,18 +1,29 @@
 # Optical images and registration
 
-Each MSI can be associated with one optical image: a common image format
-(PNG, JPEG, TIFF, …) read with Pillow, or a whole-slide image in a format
-OpenSlide supports. The association, and the affine transform that maps the
-optical image onto the MSI, are saved in the image's sidecar.
+An MSI can be associated with any number of optical images, for example an
+H&E and an IHC stain of neighbouring sections: common image formats (PNG,
+JPEG, TIFF, …) read with Pillow, or whole-slide images in a format OpenSlide
+supports. Each one keeps its own landmarks and the affine transform that maps
+it onto the MSI, all saved in the image's sidecar. One of them is shown at a
+time.
 
-## Associating an image
+## Associating images
 
-On the *Optical image* page, pick one of the suggested files (images in the
-same folder, those starting with the MSI's name first) or browse for another.
-If the file does not state its resolution, enter its pixel size in µm. Without
+The *Images* list on the *Optical image* page shows the associated images; the
+one on display is in bold, and those not registered yet are orange. The **+**
+button offers the image files in the same folder (those starting with the
+MSI's name first) or lets you choose any other file. Click an image in the
+list to show it: its registration and landmarks come with it, so you can
+switch back and forth without losing either. Right-click an image to show it,
+reveal it in the file manager or unlink it; the trash button unlinks the
+selected image together with its registration and landmarks.
+
+If a file does not state its resolution, enter its pixel size in µm. Without
 one, the optical image is shown with square pixels, about as large as the MSI,
-and registration fits only the transform's shape. The trash button removes the
-association and its registration.
+and registration fits only the transform's shape.
+
+The image you showed last is remembered, and the `imzdesk` package lists it
+first (`Image.opticals[0]`), so scripts pick up the image you last worked on.
 
 The optical image first appears at an overview resolution: the pyramid level
 that gives a few optical pixels per MSI pixel. Zoom into it in the *Split*
@@ -48,7 +59,8 @@ The status bar shows the optical pixel under the cursor.
 3. The transform is refitted after every change, and the optical image moves
    with it. The table lists each pair's residual and the RMS error, in µm;
    unusually large residuals are shown in red.
-4. Landmarks (`.imzDesk/<stem>.landmarks.yaml`) and the transform are saved
+4. Landmarks (`.imzDesk/<stem>.<id>.landmarks.yaml`, where `<id>` is derived
+   from the optical file's name) and the transform are saved
    automatically. The reset button deletes the stored registration and
    landmarks.
 

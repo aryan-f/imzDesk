@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from imzdesk.sidecar.models import OpticalLink
 
 __all__ = ["SIDECAR_DIR", "SidecarPaths"]
 
@@ -67,13 +71,23 @@ class SidecarPaths:
 
     @property
     def optical(self) -> Path:
-        """``<stem>.optical.yaml``: :class:`~imzdesk.sidecar.OpticalLink`."""
+        """``<stem>.optical.yaml``: :class:`~imzdesk.sidecar.OpticalLinks`."""
         return self.file("optical.yaml")
 
-    @property
-    def registration(self) -> Path:
-        """``<stem>.registration.npy``: 3×3 affine, optical level-0 px → MSI px."""
-        return self.file("registration.npy")
+    def registration(self, link: OpticalLink) -> Path:
+        """``<stem>.<id>.registration.npy``: 3×3 affine, optical level-0 px → MSI px.
+
+        Parameters
+        ----------
+        link : OpticalLink
+            The optical image registered. A link without an id uses
+            ``<stem>.registration.npy``.
+
+        Returns
+        -------
+        Path
+        """
+        return self.file(f"{link.sidecar_prefix}registration.npy")
 
     @property
     def labels(self) -> Path:

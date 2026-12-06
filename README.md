@@ -27,10 +27,11 @@ imzDesk comes in two parts:
   classes, the crop, the associated optical image and its registration.
 - **The imzDesk extension for [3D Slicer](https://www.slicer.org/)**, the
   workbench: browse a folder of images with thumbnails; view TIC, ion and
-  false-RGB (PCA, t-SNE, UMAP) images and spectra; register optical and
-  whole-slide images with landmarks and view them in deep zoom; paint labels,
-  with a spectral magic wand; and fit and evaluate PCA + LDA classifiers with
-  subject-disjoint splits.
+  false-RGB images (PCA, t-SNE or UMAP of binned spectra or of foundation-model
+  embeddings) and spectra; register optical and whole-slide images with
+  landmarks and view them in deep zoom; paint labels, with a spectral magic
+  wand; and fit and evaluate PCA + LDA or foundation-model (Ostanes, DreaMS)
+  classifiers with subject-disjoint splits.
 
 Everything lives next to your data in hidden `.imzDesk/` folders, as plain
 YAML and NumPy files. There is no database and no import step.
@@ -57,8 +58,9 @@ pixels, y = img.labeled_pixels()  # annotated pixels and their class ids
 X = pixels.binned(width=1.0)  # (k, n_bins) feature matrix
 names = {c.id: c.name for c in img.label_classes}
 
-optical = img.optical  # the associated optical image, if any
-transform = img.transform  # optical -> MSI registration
+if img.opticals:  # associated optical images, the last one selected first
+    slide = img.opticals[0].open()  # Pillow or OpenSlide image
+    transform = img.opticals[0].transform  # optical -> MSI registration
 ```
 
 See the [documentation](https://aryan-f.github.io/imzDesk/) for the full API.
@@ -74,6 +76,9 @@ Extensions Index, install it from a checkout:
 2. Pick *imzDesk* in the module list (category *Mass Spectrometry*). On first
    use it offers to install the `imzdesk` package and scikit-learn into
    Slicer's Python (`umap-learn` when UMAP is first used).
+   Foundation models also need the **PyTorch** extension from the Extensions
+   Manager; imzDesk then offers to install PyTorch and the Hugging Face
+   libraries the first time a model is used.
 3. Open a workspace: any folder containing imzML images, however deeply nested.
 
 ## Development

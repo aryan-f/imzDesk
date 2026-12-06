@@ -128,6 +128,23 @@ def test_landmarks_roundtrip(tmp_path):
     assert not landmarks_path(path).exists()
 
 
+def test_landmarks_per_optical_image(tmp_path):
+    from PIL import Image as PILImage
+
+    path = write_imzml(tmp_path / "a.imzML").path
+    img = Image(path)
+    for name in ("he", "ihc"):
+        PILImage.new("RGB", (4, 3)).save(tmp_path / f"{name}.png")
+    he = img.link_optical(tmp_path / "he.png").link
+    save_landmarks(img, LandmarkSet(kind="rigid", landmarks=[{"msi": [1, 2], "optical": [3, 4]}]))
+    assert landmarks_path(path, he).name == "a.he.landmarks.yaml"
+    img.link_optical(tmp_path / "ihc.png")
+    assert load_landmarks(img).landmarks == []  # the new image has none yet
+    assert load_landmarks(img, he).kind == "rigid"
+    img.select_optical("he")
+    assert load_landmarks(img).kind == "rigid"
+
+
 def test_optical_candidates(tmp_path):
     path = write_imzml(tmp_path / "s1.imzML").path
     for name in ("b.png", "s1_he.tif", ".hidden.png", "notes.txt"):

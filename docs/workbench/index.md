@@ -106,6 +106,12 @@ t-SNE or UMAP; each dimension becomes a colour channel. t-SNE and UMAP run on
 a random sample of pixels (*Advanced*), and the rest are placed by their
 nearest neighbours.
 
+Instead of binned spectra, *Features* can reduce the embeddings of a
+foundation model, **Ostanes** or **DreaMS** (see
+[Modeling](./modeling#foundation-models) for what they need). The first
+rendering embeds every spectrum of the image, which takes a while; the
+embeddings are cached and shared with modeling.
+
 Save parameter sets you like as **presets**. Presets are stored in your Slicer
 settings, so they are available in every workspace.
 

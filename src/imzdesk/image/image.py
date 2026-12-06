@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
@@ -21,6 +22,7 @@ from imzdesk.sidecar import (
     LabelClass,
     LabelSet,
     OpticalLink,
+    OpticalLinks,
     SidecarPaths,
     load_yaml,
     save_array,
@@ -28,7 +30,7 @@ from imzdesk.sidecar import (
 )
 from imzdesk.spatial import AffineTransform
 
-__all__ = ["Image", "PixelSelection", "find_ibd"]
+__all__ = ["Image", "LinkedOptical", "PixelSelection", "find_ibd"]
 
 log = logging.getLogger(__name__)
 
@@ -110,6 +112,64 @@ class PixelSelection:
         return self.image.binned(width, mz_range, indices=self.indices, out=out, progress=progress)
 
 
+def _new_link_id(path: Path, links: list[OpticalLink]) -> str:
+    """Return a short id for a new link, unique among ``links``: the file stem, slugged."""
+    base = re.sub(r"[^A-Za-z0-9_-]+", "-", path.stem).strip("-")[:40] or "optical"
+    taken = {link.id for link in links}
+    candidate, n = base, 2
+    while candidate in taken:
+        candidate, n = f"{base}-{n}", n + 1
+    return candidate
+
+
+class LinkedOptical:
+    """An optical image associated with an :class:`Image`, with its registration.
+
+    Obtained from :attr:`Image.opticals`; not created directly.
+
+    Attributes
+    ----------
+    link : OpticalLink
+        The stored association.
+    path : Path
+        Absolute path of the optical image.
+    """
+
+    def __init__(self, image: Image, link: OpticalLink) -> None:
+        self._image = image
+        self.link = link
+        self.path = image._absolute(link)
+
+    def __repr__(self) -> str:
+        return f"LinkedOptical({self.path.name!r}, registered={self.transform is not None})"
+
+    @property
+    def id(self) -> str | None:
+        """Identifier naming the link's sidecar files."""
+        return self.link.id
+
+    def open(self) -> OpticalImage:
+        """Return the optical image, opened on first use and closed with the :class:`Image`."""
+        return self._image._open_optical(self.path)
+
+    @property
+    def mpp(self) -> tuple[float, float] | None:
+        """Level-0 resolution ``(y_mpp, x_mpp)``: the stored override, else the file's own."""
+        if self.link.mpp is not None:
+            return self.link.mpp
+        return self.open().mpp
+
+    @property
+    def transform(self) -> AffineTransform | None:
+        """Registration, optical level-0 pixels → MSI pixels, or ``None``."""
+        path = self._image.sidecar.registration(self.link)
+        return AffineTransform.load(path) if path.exists() else None
+
+
+type LinkRef = LinkedOptical | OpticalLink | str | os.PathLike
+"""An optical link, given as itself, its id or the optical image's path."""
+
+
 class Image:
     """A mass spectrometry image stored as imzML + ibd, with its sidecar files.
 
@@ -163,7 +223,7 @@ class Image:
         self.sidecar = SidecarPaths(self.path)
         self.index = index if index is not None else parse_imzml(self.path)
         self._reader: IbdReader | None = None
-        self._optical: OpticalImage | None = None
+        self._opticals: dict[Path, OpticalImage] = {}
 
     def __repr__(self) -> str:
         return f"Image({self.name!r}, shape={self.shape}, mode={self.mode!r})"
@@ -699,103 +759,211 @@ class Image:
         """
         save_yaml(LabelSet(classes=classes), self.sidecar.label_classes)
 
-    # -- optical image ----------------------------------------------------------------------
+    # -- optical images ---------------------------------------------------------------------
+    def _load_links(self) -> list[OpticalLink]:
+        path = self.sidecar.optical
+        return load_yaml(OpticalLinks, path).links if path.exists() else []
+
+    def _save_links(self, links: list[OpticalLink]) -> None:
+        if links:
+            save_yaml(OpticalLinks(links=links), self.sidecar.optical)
+        else:
+            self.sidecar.optical.unlink(missing_ok=True)
+
+    def _absolute(self, link: OpticalLink) -> Path:
+        return Path(os.path.normpath(self.path.parent / link.path))
+
+    def _find(self, links: list[OpticalLink], which: LinkRef) -> int:
+        """Index of the link ``which`` refers to; raises :class:`KeyError`."""
+        if isinstance(which, LinkedOptical):
+            which = which.link
+        if isinstance(which, OpticalLink):
+            which = which.id if which.id is not None else self._absolute(which)
+        if isinstance(which, str):
+            for i, link in enumerate(links):
+                if link.id == which:
+                    return i
+        target = Path(os.path.normpath(self.path.parent / which))
+        for i, link in enumerate(links):
+            if self._absolute(link) == target:
+                return i
+        raise KeyError(f"{os.fspath(which)!r} is not linked to {self.name}")
+
+    @property
+    def optical_links(self) -> list[OpticalLink]:
+        """The associated optical images as stored, most recently selected first."""
+        return self._load_links()
+
+    @property
+    def opticals(self) -> list[LinkedOptical]:
+        """Every associated optical image, most recently selected first.
+
+        ``opticals[0]`` is the one last picked in the workbench, the one
+        :attr:`optical`, :attr:`optical_mpp` and :attr:`transform` refer to.
+        Each comes with its own registration.
+
+        Examples
+        --------
+        >>> for linked in img.opticals:  # doctest: +SKIP
+        ...     print(linked.path.name, linked.transform is not None)
+        """
+        return [LinkedOptical(self, link) for link in self._load_links()]
+
     @property
     def optical_link(self) -> OpticalLink | None:
-        """The associated optical image, as stored, or ``None``."""
-        if not self.sidecar.optical.exists():
-            return None
-        return load_yaml(OpticalLink, self.sidecar.optical)
+        """The current optical image's link, as stored, or ``None``."""
+        links = self._load_links()
+        return links[0] if links else None
 
     @property
     def optical_path(self) -> Path | None:
-        """Absolute path of the associated optical image, or ``None``."""
+        """Absolute path of the current optical image, or ``None``."""
         link = self.optical_link
-        if link is None:
-            return None
-        return Path(os.path.normpath(self.path.parent / link.path))
+        return self._absolute(link) if link is not None else None
+
+    def _open_optical(self, path: Path) -> OpticalImage:
+        image = self._opticals.get(path)
+        if image is None:
+            image = self._opticals[path] = open_optical(path)
+        return image
 
     @property
     def optical(self) -> OpticalImage | None:
-        """The associated optical image, opened on first access, or ``None``."""
+        """The current optical image, opened on first access, or ``None``."""
         path = self.optical_path
-        if path is None:
-            return None
-        if self._optical is None or self._optical.path != path:
-            if self._optical is not None:
-                self._optical.close()
-            self._optical = open_optical(path)
-        return self._optical
+        return self._open_optical(path) if path is not None else None
 
     @property
     def optical_mpp(self) -> tuple[float, float] | None:
-        """Optical level-0 resolution: the stored override, else the file's own."""
+        """Current optical image's level-0 resolution: the stored override, else the file's own."""
         link = self.optical_link
-        if link is not None and link.mpp is not None:
-            return link.mpp
-        optical = self.optical
-        return optical.mpp if optical is not None else None
+        return LinkedOptical(self, link).mpp if link is not None else None
 
-    def set_optical(
-        self, path: str | os.PathLike | None, mpp: tuple[float, float] | None = None
-    ) -> None:
-        """Associate (or, with ``None``, dissociate) an optical image.
+    def link_optical(
+        self, path: str | os.PathLike, mpp: tuple[float, float] | None = None
+    ) -> LinkedOptical:
+        """Associate an optical image and make it the current one.
 
-        Switching to a different optical image, or removing it, deletes the
-        registration, which no longer applies.
+        An image already linked is moved to the front, keeping its
+        registration; ``mpp`` replaces its resolution override. Other links
+        and their registrations are kept.
 
         Parameters
         ----------
-        path : path-like or None
+        path : path-like
             Optical image file.
         mpp : tuple of float, optional
             Resolution override ``(y_mpp, x_mpp)``.
+
+        Returns
+        -------
+        LinkedOptical
 
         Raises
         ------
         FileNotFoundError
             If ``path`` is not a file.
         """
-        old = self.optical_path
-        if self._optical is not None:
-            self._optical.close()
-            self._optical = None
-        if path is None:
-            self.sidecar.optical.unlink(missing_ok=True)
-            self.sidecar.registration.unlink(missing_ok=True)
-            return
         target = Path(os.path.abspath(path))
         if not target.is_file():
             raise FileNotFoundError(target)
-        rel = os.path.relpath(target, self.path.parent)
-        save_yaml(OpticalLink(path=Path(rel).as_posix(), mpp=mpp), self.sidecar.optical)
-        if old is not None and old != target:
-            self.sidecar.registration.unlink(missing_ok=True)
+        links = self._load_links()
+        try:
+            link = links.pop(self._find(links, target))
+            link = link.model_copy(update={"mpp": mpp})
+        except KeyError:
+            rel = Path(os.path.relpath(target, self.path.parent)).as_posix()
+            link = OpticalLink(path=rel, mpp=mpp, id=_new_link_id(target, links))
+        self._save_links([link, *links])
+        return LinkedOptical(self, link)
+
+    def select_optical(self, which: LinkRef) -> LinkedOptical:
+        """Make an already linked optical image the current one.
+
+        Parameters
+        ----------
+        which : LinkedOptical, OpticalLink, str or path-like
+            The link, its id or the optical image's path.
+
+        Returns
+        -------
+        LinkedOptical
+
+        Raises
+        ------
+        KeyError
+            If it is not linked.
+        """
+        links = self._load_links()
+        link = links.pop(self._find(links, which))
+        self._save_links([link, *links])
+        return LinkedOptical(self, link)
+
+    def unlink_optical(self, which: LinkRef | None = None) -> None:
+        """Remove an optical image (default: the current one) and its registration.
+
+        The next most recently selected one becomes current.
+
+        Parameters
+        ----------
+        which : LinkedOptical, OpticalLink, str or path-like, optional
+            The link, its id or the optical image's path.
+
+        Raises
+        ------
+        KeyError
+            If it is not linked.
+        """
+        links = self._load_links()
+        if not links:
+            if which is None:
+                return
+            raise KeyError(f"{which!r} is not linked to {self.name}")
+        link = links.pop(0 if which is None else self._find(links, which))
+        self.sidecar.registration(link).unlink(missing_ok=True)
+        image = self._opticals.pop(self._absolute(link), None)
+        if image is not None:
+            image.close()
+        self._save_links(links)
 
     @property
     def transform(self) -> AffineTransform | None:
-        """Registration, optical level-0 pixels → MSI pixels, or ``None``."""
-        path = self.sidecar.registration
-        return AffineTransform.load(path) if path.exists() else None
+        """Registration of the current optical image (level-0 pixels → MSI pixels), or ``None``."""
+        link = self.optical_link
+        return LinkedOptical(self, link).transform if link is not None else None
 
-    def save_transform(self, transform: AffineTransform | None) -> None:
-        """Persist (or with ``None``, delete) the registration.
+    def save_transform(
+        self, transform: AffineTransform | None, which: LinkRef | None = None
+    ) -> None:
+        """Persist (or with ``None``, delete) the registration of an optical image.
 
         Parameters
         ----------
         transform : AffineTransform or None
             Optical level-0 pixels → MSI pixels.
+        which : LinkedOptical, OpticalLink, str or path-like, optional
+            The optical image registered; defaults to the current one.
+
+        Raises
+        ------
+        KeyError
+            If no optical image is linked, or ``which`` is not.
         """
+        links = self._load_links()
+        if not links:
+            raise KeyError(f"no optical image is linked to {self.name}")
+        link = links[0 if which is None else self._find(links, which)]
+        path = self.sidecar.registration(link)
         if transform is None:
-            self.sidecar.registration.unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
         else:
-            transform.save(self.sidecar.registration)
+            transform.save(path)
 
     def close(self) -> None:
         """Release the memory map and the optical image. Safe to call more than once."""
         if self._reader is not None:
             self._reader.close()
             self._reader = None
-        if self._optical is not None:
-            self._optical.close()
-            self._optical = None
+        for image in self._opticals.values():
+            image.close()
+        self._opticals.clear()

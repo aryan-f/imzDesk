@@ -1,4 +1,7 @@
-"""Modeling: PCA-LDA experiments over the workspace's labeled images.
+"""Modeling: experiments over the workspace's labeled images.
+
+Two methods: PCA-LDA on binned spectra, and a linear probe (logistic
+regression) on the embeddings of a pretrained foundation model.
 
 The experiment is set up in an inspector page; runs and their results fill a
 dashboard in the view area, next to the red view where predictions are shown.
@@ -23,6 +26,7 @@ from .style import (
     ACCENT,
     WARNING,
     Segmented,
+    align_labels,
     card,
     flat_button,
     form,
@@ -186,17 +190,58 @@ class ModelingSetupPage(Page):
         b.addLayout(vf)
 
         b.addWidget(section(_("Features and model")))
-        mf = form()
+        self.method = Segmented(
+            [
+                ("pca-lda", _("PCA-LDA"), None, _("PCA then LDA on binned spectra")),
+                (
+                    "probe",
+                    _("Foundation model"),
+                    None,
+                    _("Logistic regression on the embeddings of a pretrained spectrum encoder"),
+                ),
+            ],
+            self._on_method,
+        )
+        self.method.set_value("pca-lda")
+        b.addWidget(self.method)
+        self.method_boxes = {}
+        forms = {}
+        for key in ("probe", "pca-lda"):
+            box = qt.QWidget()
+            forms[key] = form()
+            box.setLayout(forms[key])
+            b.addWidget(box)
+            self.method_boxes[key] = box
+
+        def add(method, label, field):
+            forms[method].addRow(label, field)
+
+        from ImzDeskLib.foundation import DEFAULT_MODEL, MODELS
+
+        self.model_combo = qt.QComboBox()
+        for m in MODELS.values():
+            self.model_combo.addItem(f"{m.title} ({m.dim}-d)", m.name)
+            self.model_combo.setItemData(
+                self.model_combo.count - 1, m.description, qt.Qt.ToolTipRole
+            )
+        self.model_combo.setCurrentIndex(self.model_combo.findData(DEFAULT_MODEL))
+        add("probe", _("Encoder"), self.model_combo)
+        self.c_spin = double_spin(1e-4, 1e4, 1.0, 0.1, 4)
+        self.c_spin.toolTip = _(
+            "Inverse regularisation strength of the logistic regression (smaller is stronger)"
+        )
+        add("probe", _("C"), self.c_spin)
         self.bin_spin = double_spin(0.001, 100, 1.0, 0.1, 3)
         self.bin_spin.suffix = " Da"
-        mf.addRow(_("Bin width"), self.bin_spin)
+        add("pca-lda", _("Bin width"), self.bin_spin)
         self.norm_combo = qt.QComboBox()
         for key, label in (("tic", "TIC"), ("rms", "RMS"), ("max", "Max"), ("none", _("None"))):
             self.norm_combo.addItem(label, key)
-        mf.addRow(_("Normalisation"), self.norm_combo)
+        add("pca-lda", _("Normalisation"), self.norm_combo)
         self.variance_spin = double_spin(0.01, 1.0, 0.95, 0.01, 2)
         self.variance_spin.toolTip = _("Fraction of variance kept by PCA (1 keeps everything)")
-        mf.addRow(_("PCA variance"), self.variance_spin)
+        add("pca-lda", _("PCA variance"), self.variance_spin)
+        mf = form()
         self.shots_spin = int_spin(0, 10_000_000, 0, 10)
         self.shots_spin.specialValueText = _("all")
         self.shots_spin.toolTip = _(
@@ -209,6 +254,7 @@ class ModelingSetupPage(Page):
         self.seed_spin = int_spin(0, 2**31 - 1, 0)
         mf.addRow(_("Seed"), self.seed_spin)
         b.addLayout(mf)
+        align_labels(mf, *forms.values())
 
         b.addSpacing(8)
         self.run_button = primary_button(_("Run experiment"), "play")
@@ -231,6 +277,7 @@ class ModelingSetupPage(Page):
         self.run_button.connect("clicked()", self._on_run)
         self.cancel_button.connect("clicked()", self._on_cancel)
         self._on_validation("kfold")
+        self._on_method("pca-lda")
 
     @property
     def logic(self):
@@ -306,9 +353,13 @@ class ModelingSetupPage(Page):
         self.k_label.visible = kfold
         self.images.setColumnHidden(TEST, kfold)
 
+    def _on_method(self, key: str) -> None:
+        for method, box in self.method_boxes.items():
+            box.visible = method == key
+
     def spec(self):
         """The experiment described by the form."""
-        from ImzDeskLib.modeling import ExperimentSpec
+        from ImzDeskLib.modeling import ExperimentSpec, ProbeSpec
 
         images, test = [], []
         for r, e in enumerate(self.entries):
@@ -323,6 +374,8 @@ class ModelingSetupPage(Page):
         ]
         holdout = self.validation.value == "holdout"
         return ExperimentSpec(
+            method=self.method.value,
+            probe=ProbeSpec(model=self.model_combo.currentData, C=self.c_spin.value),
             images=images,
             validation="holdout" if holdout else "kfold",
             k=self.k_spin.value,
@@ -350,6 +403,10 @@ class ModelingSetupPage(Page):
         self.validation.set_value(spec.validation)
         self._on_validation(spec.validation)
         self.k_spin.value = spec.k
+        self.method.set_value(spec.method)
+        self._on_method(spec.method)
+        self.model_combo.setCurrentIndex(self.model_combo.findData(spec.probe.model))
+        self.c_spin.value = spec.probe.C
         self.bin_spin.value = spec.bin_width
         self.norm_combo.setCurrentIndex(self.norm_combo.findData(spec.normalization))
         self.variance_spin.value = spec.pca_variance
@@ -372,9 +429,16 @@ class ModelingSetupPage(Page):
         except Exception as exc:
             slicer.util.errorDisplay(_("Invalid experiment: {error}").format(error=exc))
             return
+        token = None
+        if spec.method == "probe":
+            from .foundation import ensure_foundation, hf_token
+
+            if not ensure_foundation():
+                return
+            token = hf_token()
         self.c.flush_saves()
         paths = {e.id: (e.path, e.ibd_path) for e in self.entries}
-        experiment = Experiment(spec, paths, runs_dir(self.logic.workspace.root))
+        experiment = Experiment(spec, paths, runs_dir(self.logic.workspace.root), token=token)
 
         def work(job):
             return experiment.run(lambda f, m: job.report(f, m))
@@ -630,14 +694,25 @@ class Dashboard(qt.QWidget):
             if spec.validation == "kfold"
             else _("hold-out")
         )
-        norm = spec.normalization.upper() if spec.normalization != "none" else _("no")
-        parts = [
-            "PCA-LDA",
-            _("{w:g} Da bins").format(w=spec.bin_width),
-            _("{n} normalisation").format(n=norm),
-            _("{v:g}% variance").format(v=spec.pca_variance * 100),
-            validation,
-        ]
+        if spec.method == "probe":
+            from ImzDeskLib.foundation import MODELS
+
+            m = MODELS.get(spec.probe.model)
+            parts = [
+                _("Linear probe"),
+                _("{model} embeddings").format(model=m.title if m else spec.probe.model),
+                f"C={spec.probe.C:g}",
+                validation,
+            ]
+        else:
+            norm = spec.normalization.upper() if spec.normalization != "none" else _("no")
+            parts = [
+                "PCA-LDA",
+                _("{w:g} Da bins").format(w=spec.bin_width),
+                _("{n} normalisation").format(n=norm),
+                _("{v:g}% variance").format(v=spec.pca_variance * 100),
+                validation,
+            ]
         if spec.shots:
             parts.append(_("{n} pixels per class").format(n=spec.shots))
         if spec.balance:

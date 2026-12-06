@@ -119,17 +119,41 @@ Map class ids to names.
 class OpticalLink(*,
     path: str,
     mpp: tuple[float, float] | None = None,
+    id: str | None = None,
 )  # bases: BaseModel
 ```
 
-Association of an image with its optical image.
-
-Stored in `<stem>.optical.yaml`.
+Association of an image with one optical image.
 
 **Attributes**
 
 - **`path`** : `str` — Location of the optical image, relative to the imzML's directory when possible, POSIX-style.
 - **`mpp`** : `tuple of float or None` — Resolution override `(y_mpp, x_mpp)` for optical images that do not declare one.
+- **`id`** : `str or None` — Short identifier naming the link's own sidecar files, such as its registration `<stem>.<id>.registration.npy`. Links stored by imzDesk before images could have several optical images have none; their files keep the plain names (`<stem>.registration.npy`).
+
+### `OpticalLink.sidecar_prefix` <Badge type='info' text='property' /> {#opticallink-sidecar_prefix}
+
+Type: `str`
+
+`"<id>."`, or `""` for a link without an id.
+
+## `OpticalLinks` {#opticallinks}
+
+```python
+class OpticalLinks(*,
+    links: list[OpticalLink] = ...,
+)  # bases: BaseModel
+```
+
+The optical images associated with one image.
+
+Stored in `<stem>.optical.yaml`. A file holding a single
+`OpticalLink` (as written by earlier versions) reads as a list of
+one.
+
+**Attributes**
+
+- **`links`** : `list of OpticalLink` — Most recently selected first: `links[0]` is the optical image shown with the MSI.
 
 ## `SidecarPaths` {#sidecarpaths}
 
@@ -187,13 +211,23 @@ Type: `Path`
 
 Type: `Path`
 
-`<stem>.optical.yaml`: `OpticalLink`.
+`<stem>.optical.yaml`: `OpticalLinks`.
 
-### `SidecarPaths.registration` <Badge type='info' text='property' /> {#sidecarpaths-registration}
+### `SidecarPaths.registration()` {#sidecarpaths-registration}
 
-Type: `Path`
+```python
+registration(link: OpticalLink) -> Path
+```
 
-`<stem>.registration.npy`: 3×3 affine, optical level-0 px → MSI px.
+`<stem>.<id>.registration.npy`: 3×3 affine, optical level-0 px → MSI px.
+
+**Parameters**
+
+- **`link`** : `OpticalLink` — The optical image registered. A link without an id uses `<stem>.registration.npy`.
+
+**Returns**
+
+- `Path`
 
 ### `SidecarPaths.labels` <Badge type='info' text='property' /> {#sidecarpaths-labels}
 
