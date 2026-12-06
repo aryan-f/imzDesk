@@ -7,6 +7,8 @@ Labels are saved automatically shortly after every change.
 
 from __future__ import annotations
 
+import logging
+
 import qt
 from slicer.i18n import tr as _
 
@@ -15,6 +17,9 @@ import slicer
 from .common import ask_text, set_setting, setting
 from .inspector import Page
 from .style import flat_button, hint, muted, section
+
+ERASER_PREVIEW = (0.12, 0.12, 0.14)
+log = logging.getLogger(__name__)
 
 TOOL_EFFECTS = {"brush": "Paint", "eraser": "Erase", "wand": "Magic wand"}
 EFFECTS = ["Paint", "Erase", "Magic wand", "Islands", "Smoothing", "Scissors"]
@@ -65,6 +70,8 @@ class LabelsPage(Page):
                 _("Classes"), self.up_button, self.down_button, self.add_button, self.remove_button
             )
         )
+        self.tool = None
+        self._feedback = _StrokePreview(self)
         self.editor = slicer.qMRMLSegmentEditorWidget()
         self.editor.setMRMLScene(slicer.mrmlScene)
         self.editor.setSegmentationNodeSelectorVisible(False)
@@ -140,7 +147,11 @@ class LabelsPage(Page):
 
         b.addSpacing(10)
         b.addWidget(section(_("Painting")))
-        self.overwrite_check = qt.QCheckBox(_("Paint over other classes (O)"))
+        self.overwrite_check = qt.QCheckBox(_("Overwrite labels (O)"))
+        self.overwrite_check.toolTip = _(
+            "On: the brush and the wand relabel pixels that already have a class. "
+            "Off: they only label unlabeled pixels."
+        )
         self.overwrite_check.checked = True
         b.addWidget(self.overwrite_check)
         size_row = qt.QHBoxLayout()
@@ -256,6 +267,7 @@ class LabelsPage(Page):
     def set_tool(self, tool: str) -> None:
         """Activate the Segment Editor effect for ``tool`` (or none)."""
         effect = TOOL_EFFECTS.get(tool)
+        self.tool = tool if effect is not None else None
         if effect is None:
             self.editor.setActiveEffect(None)
             self._shown_options = False
@@ -276,6 +288,8 @@ class LabelsPage(Page):
             if effect == "Erase":
                 e.setParameter("EraseAllSegments", 1)  # clear whatever class is there
             self._on_brush(self.brush_slider.value)
+            self._feedback.install()
+        self._apply_overwrite(self.overwrite_check.checked)
         self.tool_hint.text = {
             "brush": _("Drag over the image to paint the selected class. [ and ] change the size."),
             "eraser": _("Drag over the image to clear labels. [ and ] change the size."),
@@ -321,6 +335,8 @@ class LabelsPage(Page):
         self.overwrite_check.checked = not self.overwrite_check.checked
 
     def _apply_overwrite(self, on: bool) -> None:
+        """Overwrite on: paint anywhere, taking pixels from other classes. Off: only
+        unlabeled pixels can be painted (the eraser still clears everything)."""
         node = self.editor.mrmlSegmentEditorNode()
         if node is None:
             return
@@ -329,6 +345,21 @@ class LabelsPage(Page):
             if on
             else slicer.vtkMRMLSegmentEditorNode.OverwriteNone
         )
+        everywhere = on or self.tool == "eraser"
+        node.SetMaskMode(
+            slicer.vtkMRMLSegmentationNode.EditAllowedEverywhere
+            if everywhere
+            else slicer.vtkMRMLSegmentationNode.EditAllowedOutsideAllSegments
+        )
+
+    def stroke_color(self) -> tuple[float, float, float]:
+        """Colour of the stroke preview: the selected class, or dark for the eraser."""
+        if self.tool == "eraser":
+            return ERASER_PREVIEW
+        node = self.c.logic.segmentation_node if self.c.logic else None
+        sid = self.editor.currentSegmentID()
+        segment = node.GetSegmentation().GetSegment(sid) if node is not None and sid else None
+        return tuple(segment.GetColor()) if segment is not None else (1.0, 1.0, 0.2)
 
     def select_class(self, index: int) -> None:
         """Select the ``index``-th class (0-based)."""
@@ -477,3 +508,96 @@ class LabelsPage(Page):
         seg.RemoveSegment(sid)
         self.fit_table()
         self.c.labels_modified()
+
+
+class _StrokePreview:
+    """Shows the brush stroke being painted as filled discs in the class colour.
+
+    Slicer's Paint effect previews a stroke as one pale outline circle per brush
+    stamp until the mouse is released. Its feedback actor is found in each slice
+    view and its circles are turned into polygons, so they are drawn filled and
+    without outlines, in the colour of the selected class (dark for the eraser).
+    """
+
+    FEEDBACK_COLOR = (0.7, 0.7, 0.0)  # how the effect creates its feedback actor
+
+    def __init__(self, page) -> None:
+        self.page = page
+        self.observed = {}  # interactor address -> (interactor, tags)
+        self.styled = set()  # actor addresses already restyled
+        self.pipelines = []  # filters inserted, kept alive with their callbacks
+
+    def install(self) -> None:
+        """Observe the slice views (once each) so new feedback actors get restyled."""
+        import vtk
+
+        lm = slicer.app.layoutManager()
+        if lm is None:
+            return
+        for name in lm.sliceViewNames():
+            view = lm.sliceWidget(name).sliceView()
+            iren = view.interactor()
+            key = iren.GetAddressAsString("vtkObject")
+            if key in self.observed:
+                continue
+            # a high priority runs before the effect, which consumes button presses
+            tags = [
+                iren.AddObserver(event, lambda *a, v=view: self._update(v), 10.0)
+                for event in (vtk.vtkCommand.MouseMoveEvent, vtk.vtkCommand.LeftButtonPressEvent)
+            ]
+            self.observed[key] = (iren, tags)
+
+    def _update(self, view) -> None:
+        if self.page.tool not in ("brush", "eraser"):
+            return
+        try:
+            for actor in self._feedback_actors(view):
+                actor.GetProperty().SetColor(*self.page.stroke_color())
+        except Exception:  # never let a cosmetic hook break painting
+            log.debug("could not style the stroke preview", exc_info=True)
+
+    def _feedback_actors(self, view):
+        import vtk
+
+        renderers = view.renderWindow().GetRenderers()
+        renderers.InitTraversal()
+        for _r in range(renderers.GetNumberOfItems()):
+            actors = renderers.GetNextItem().GetActors2D()
+            actors.InitTraversal()
+            for _a in range(actors.GetNumberOfItems()):
+                actor = actors.GetNextActor2D()
+                key = actor.GetAddressAsString("vtkObject")
+                if key in self.styled:
+                    yield actor
+                    continue
+                mapper = actor.GetMapper()
+                prop = actor.GetProperty()
+                if not isinstance(mapper, vtk.vtkPolyDataMapper2D):
+                    continue
+                color = prop.GetColor()
+                if any(abs(c - f) > 1e-6 for c, f in zip(color, self.FEEDBACK_COLOR, strict=True)):
+                    continue
+                source = mapper.GetInputConnection(0, 0)
+                if source is None:
+                    continue
+                # join the cut segments into one closed loop per stamp, then draw
+                # every loop as its own polygon (overlapping loops cannot be
+                # triangulated together)
+                strip = vtk.vtkStripper()
+                strip.SetInputConnection(source)
+                fill = vtk.vtkProgrammableFilter()
+                fill.SetInputConnection(strip.GetOutputPort())
+                fill.SetExecuteMethod(lambda f=fill: _loops_to_polygons(f))
+                mapper.SetInputConnection(fill.GetOutputPort())
+                self.pipelines.append((strip, fill))
+                prop.SetOpacity(1.0)
+                self.styled.add(key)
+                yield actor
+
+
+def _loops_to_polygons(fill) -> None:
+    """Execute method of a programmable filter: polylines in, polygons out."""
+    src = fill.GetPolyDataInput()
+    out = fill.GetPolyDataOutput()
+    out.SetPoints(src.GetPoints())
+    out.SetPolys(src.GetLines())

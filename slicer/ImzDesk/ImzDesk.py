@@ -146,7 +146,7 @@ SHORTCUTS = [
             ("1 – 9", _("Pick a class")),
             ("Alt+↑ / Alt+↓", _("Move the selected class up / down")),
             ("[ / ]", _("Smaller / larger brush")),
-            ("O", _("Paint over other classes")),
+            ("O", _("Overwrite labels")),
             ("Ctrl+Z / Ctrl+Shift+Z", _("Undo / redo")),
         ],
     ),
@@ -2187,6 +2187,24 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         self.assertFalse(widget.display_page.mean_button.checked)
         widget.set_tool("navigate")
         self.assertEqual(widget.logic.pixel_value(2, 3), f"TIC {1 + 10 * 2 + 3 + 50:.4g}")
+
+        # without "Overwrite labels" the brush only labels unlabeled pixels; the
+        # eraser always clears (effects are not activated: that needs slice views)
+        page = widget.labels_page
+        page.ensure_editor_node()
+        editor_node = page.editor.mrmlSegmentEditorNode()
+        everywhere = slicer.vtkMRMLSegmentationNode.EditAllowedEverywhere
+        outside = slicer.vtkMRMLSegmentationNode.EditAllowedOutsideAllSegments
+        page.tool = "brush"
+        page.overwrite_check.checked = False
+        self.assertEqual(editor_node.GetMaskMode(), outside)
+        page.overwrite_check.checked = True
+        self.assertEqual(editor_node.GetMaskMode(), everywhere)
+        page.tool = "eraser"
+        page.overwrite_check.checked = False
+        self.assertEqual(editor_node.GetMaskMode(), everywhere)
+        page.overwrite_check.checked = True
+        page.tool = None
 
         # labels and metadata are saved automatically
         node = widget.logic.segmentation_node

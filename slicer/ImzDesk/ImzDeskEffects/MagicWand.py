@@ -216,4 +216,14 @@ class MagicWandEffect(AbstractScriptedSegmentEditorEffect):
             if remove
             else slicer.qSlicerSegmentEditorAbstractEffect.ModificationModeAdd
         )
-        self.scriptedEffect.modifySelectedSegmentByLabelmap(modifier, mode)
+        node = self.scriptedEffect.parameterSetNode()
+        mask_mode = node.GetMaskMode() if node is not None else None
+        if remove and node is not None:
+            # removing only touches the selected class, so the editable area (which
+            # protects other classes' pixels when not overwriting) must not block it
+            node.SetMaskMode(slicer.vtkMRMLSegmentationNode.EditAllowedEverywhere)
+        try:
+            self.scriptedEffect.modifySelectedSegmentByLabelmap(modifier, mode)
+        finally:
+            if remove and node is not None:
+                node.SetMaskMode(mask_mode)

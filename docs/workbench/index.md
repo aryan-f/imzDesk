@@ -145,7 +145,7 @@ saved* and the status bar gives the reason.
 | **S** | Spectrum plot |
 | **1** – **9** | Pick a class |
 | **[** / **]** | Smaller / larger brush |
-| **O** | Paint over other classes |
+| **O** | Overwrite labels |
 | **Alt+↑** / **Alt+↓** | Move the selected class up / down |
 | **Ctrl+Z** / **Ctrl+Shift+Z** | Undo / redo a label edit |
 | **Ctrl+1** / **Ctrl+2** | Images / Modeling |

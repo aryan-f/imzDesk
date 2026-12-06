@@ -34,8 +34,9 @@ Pick a tool in the tool bar:
   pixel). If the pixels are not square, the shorter side is the unit.
 - **Magic wand** (**W**), below.
 
-*Paint over other classes* (**O**) decides whether painting replaces other
-classes or only fills unlabeled pixels. **Ctrl+Z** and **Ctrl+Shift+Z** undo
+*Overwrite labels* (**O**) decides whether the brush and the wand relabel
+pixels that already have a class or only label unlabeled ones (the stroke
+preview covers both; only unlabeled pixels change when it is off). **Ctrl+Z** and **Ctrl+Shift+Z** undo
 and redo. Labels are saved automatically a moment after each change.
 
 While a painting tool is active, dragging paints; pan with the middle mouse
@@ -56,5 +57,5 @@ Click a pixel to add every similar pixel to the selected class; hold
 
 With **Contiguous** ticked only pixels connected to the clicked one are
 selected (a flood fill); **Connect diagonal neighbours** also follows
-diagonals. Selections stay inside the crop and follow *Paint over other
-classes*.
+diagonals. Selections stay inside the crop and follow *Overwrite labels*;
+Shift-click removes the selected class from its pixels either way.
