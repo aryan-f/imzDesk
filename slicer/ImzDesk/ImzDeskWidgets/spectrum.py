@@ -212,7 +212,7 @@ class _PlotFilter(qt.QObject):
                 else:
                     # a click: wait out a possible double-click, then pick the m/z
                     self.pending_mz = self.mz_at(end)
-                    self.click_timer.start(qt.QApplication.doubleClickInterval())
+                    self.click_timer.start(slicer.app.doubleClickInterval)  # a property in PythonQt
             self.pan_x = self.pan_range = None
             return True
         return False
