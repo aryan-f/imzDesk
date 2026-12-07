@@ -2,8 +2,8 @@
 layout: home
 hero:
   name: imzDesk
-  text: Mass spectrometry images in Python and 3D Slicer
-  tagline: Inspect, register, annotate and model imzML images, then use the annotations in your own code.
+  text: Mass Spectrometry Imaging Analysis
+  tagline: 'A <a href="https://slicer.org/">3D Slicer</a> Workbench'
   image:
     src: /logo.png
     alt: imzDesk
@@ -12,40 +12,27 @@ hero:
       text: Tutorials
       link: /tutorials/
     - theme: alt
-      text: API Reference
-      link: /api/
-    - theme: alt
       text: GitHub
       link: https://github.com/aryan-f/imzDesk
 features:
-  - icon: ⚡
-    title: Fast imzML reading
-    details: The XML is parsed once and the binary data is memory-mapped, so even files of tens of gigabytes open in moments and are read in chunks.
   - icon: 🏷️
-    title: Annotations in your code
-    details: Labels, class names, metadata, crop and registration are plain YAML and NumPy files next to your images. One call turns them into training data for scikit-learn or PyTorch.
+    title: Visualization
+    details: View each MSI as a TIC or ion image, or in false RGB by reducing binned spectra or foundation-model embeddings with PCA, t-SNE or UMAP.
+    link: /workbench/#display
+    linkText: Learn how
   - icon: 🔬
-    title: Optical and whole-slide images
-    details: Associate each MSI with a microscopy image or a whole-slide image and register it with landmarks, keeping physical pixel sizes and coordinate frames intact.
+    title: Optical Imaging
+    details: Associate each MSI with a microscopy image or a WSI and register it with landmarks, keeping physical pixel sizes and coordinate frames intact.
+    link: /workbench/registration
+    linkText: Learn how
   - icon: 🖥️
-    title: A workbench in 3D Slicer
-    details: Browse thousands of images, view TIC, ion and false-RGB images, paint labels with a spectral magic wand, and fit PCA + LDA classifiers with subject-disjoint splits.
-    link: /workbench/
-    linkText: Workbench guide
+    title: Annotation
+    details: Paint semantic labels with brushes, lassos or a spectral magic wand, or label the slide's background from its optical image in one click.
+    link: /workbench/annotation
+    linkText: Learn how
+  - icon: ⚡
+    title: Programmatic Access
+    details: Python library available via PyPI that allows you to read the files and their annotations in order to integrate them into your machine learning pipelines.
+    link: /api/
+    linkText: See API Reference
 ---
-
-<div class="home-install">
-
-```bash
-pip install imzdesk
-```
-
-```python
-import imzdesk
-
-img = imzdesk.Image("slide.imzML")
-pixels, y = img.labeled_pixels()  # annotated pixels and their class ids
-X = pixels.binned(width=1.0)  # (k, n_bins) feature matrix
-```
-
-</div>
