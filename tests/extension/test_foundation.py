@@ -70,8 +70,10 @@ def test_embeddings_are_cached(tmp_path):
     assert fm.has_embeddings(cache, "ostanes") and not fm.has_embeddings(cache, "dreams")
     again = fm.embeddings(img, cache, "ostanes", encoder=lambda: enc)
     assert enc.calls == 1 and np.array_equal(E, again)
+    shape = E.shape
+    del E, again  # Windows cannot overwrite a memory-mapped file
     cache.path(fm.cache_name(fm.MODELS["ostanes"]), "npy").write_bytes(b"garbage")
-    assert fm.embeddings(img, cache, "ostanes", encoder=lambda: enc).shape == E.shape
+    assert fm.embeddings(img, cache, "ostanes", encoder=lambda: enc).shape == shape
     assert enc.calls == 2
 
 
