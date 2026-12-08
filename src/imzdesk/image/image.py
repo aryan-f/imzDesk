@@ -503,8 +503,8 @@ class Image:
             Bin width in Da.
         mz_range : tuple of float, optional
             ``(lo, hi)``. Defaults to the image's m/z range, widened to
-            multiples of ``width``, so that images binned with the same width
-            share a grid.
+            multiples of ``width`` (past the highest m/z, so it falls in the
+            last bin), so that images binned with the same width share a grid.
 
         Returns
         -------
@@ -514,9 +514,8 @@ class Image:
             raise ValueError("bin width must be positive")
         if mz_range is None:
             lo, hi = self.mz_range
-            lo, hi = math.floor(lo / width) * width, math.ceil(hi / width) * width
-            if hi == lo:
-                hi = lo + width
+            # bins are half-open, so the top edge must lie above the highest m/z
+            lo, hi = math.floor(lo / width) * width, (math.floor(hi / width) + 1) * width
         else:
             lo, hi = mz_range
         if hi <= lo:

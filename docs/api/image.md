@@ -260,7 +260,7 @@ Edges of the m/z bins used by `binned`.
 **Parameters**
 
 - **`width`** : `float` — Bin width in Da.
-- **`mz_range`** : `tuple of float` — `(lo, hi)`. Defaults to the image's m/z range, widened to multiples of `width`, so that images binned with the same width share a grid.
+- **`mz_range`** : `tuple of float` — `(lo, hi)`. Defaults to the image's m/z range, widened to multiples of `width` (past the highest m/z, so it falls in the last bin), so that images binned with the same width share a grid.
 
 **Returns**
 

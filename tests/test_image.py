@@ -135,6 +135,19 @@ def test_binned_subset_and_out(processed, tmp_path):
     assert img.binned(10.0, indices=[]).shape == (0, full.shape[1])
 
 
+def test_binned_keeps_the_highest_mz(tmp_path):
+    from pyimzml.ImzMLWriter import ImzMLWriter
+
+    path = tmp_path / "top.imzML"
+    with ImzMLWriter(str(path), mode="continuous") as wr:
+        # the highest m/z is a multiple of the bin width
+        wr.addSpectrum(np.array([100.0, 200.0, 300.0]), np.array([1.0, 2.0, 4.0]), (1, 1))
+    img = Image(path)
+    edges = img.bin_edges(1.0)
+    assert edges[0] == 100.0 and edges[-1] == 301.0
+    assert img.binned(1.0).sum() == pytest.approx(7.0)
+
+
 def test_bin_edges_errors(processed):
     img = Image(processed.path)
     with pytest.raises(ValueError, match="empty"):

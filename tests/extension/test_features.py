@@ -29,7 +29,7 @@ def two(tmp_path):
 def test_binned_is_cached_memmap(two):
     img, cache = two
     X = binned(img, cache, 1.0)
-    assert isinstance(X, np.memmap) and X.shape == (img.n_spectra, 300)
+    assert isinstance(X, np.memmap) and X.shape == (img.n_spectra, 301)
     assert np.allclose(X, img.binned(1.0))
     again = binned(img, cache, 1.0)
     assert again.filename == X.filename
@@ -37,7 +37,7 @@ def test_binned_is_cached_memmap(two):
     del X, again
     with open(path, "wb") as f:
         f.write(b"junk")
-    assert binned(img, cache, 1.0).shape == (img.n_spectra, 300)  # recomputed
+    assert binned(img, cache, 1.0).shape == (img.n_spectra, 301)  # recomputed
 
 
 def test_binned_read_only_cache(two, monkeypatch):
@@ -48,7 +48,7 @@ def test_binned_read_only_cache(two, monkeypatch):
 
     monkeypatch.setattr("ImzDeskLib.features.atomic_write", deny)
     X = binned(img, cache, 2.0)
-    assert not isinstance(X, np.memmap) and X.shape == (img.n_spectra, 150)
+    assert not isinstance(X, np.memmap) and X.shape == (img.n_spectra, 151)
 
 
 def test_ion_image(two):
