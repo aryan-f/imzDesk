@@ -1,3 +1,4 @@
+import dataclasses
 from types import SimpleNamespace
 
 import numpy as np
@@ -169,3 +170,232 @@ def test_import_failure_names_the_root_cause():
         message = fm._import_failure(exc)
     assert "torchvision::nms" in message and "torchvision" in message
     assert "AutoProcessor" not in message
+
+
+def test_embed_halves_batches_when_gpu_memory_is_short(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    write_imzml(tmp_path / "a.imzML", shape=(5, 7))
+    img = Image(tmp_path / "a.imzML")
+    sizes, released = [], []
+
+    class Model:
+        def eval(self):
+            return self
+
+        def requires_grad_(self, _flag):
+            return self
+
+        def to(self, _device):
+            return self
+
+        def __call__(self, mz_values, intensity_values, attention_mask):
+            sizes.append(mz_values.shape[0])
+            if mz_values.shape[0] > 8:  # only small batches fit
+                raise torch.OutOfMemoryError("CUDA out of memory")
+            return SimpleNamespace(pooler_output=mz_values[:, :2].sum(1, keepdim=True).repeat(1, 3))
+
+    def processor(mz, inten, centroided, return_tensors):
+        width = max(len(m) for m in mz)
+        pad = [np.pad(np.asarray(m, np.float32), (0, width - len(m))) for m in mz]
+        t = torch.tensor(np.stack(pad))
+        return {"mz_values": t, "intensity_values": t, "attention_mask": t > 0}
+
+    card = dataclasses.replace(fm.MODELS["ostanes"], batch_size=32, autocast=None)
+    enc = fm.SpectrumEncoder(Model(), processor, card)
+    monkeypatch.setattr(fm.SpectrumEncoder, "device", staticmethod(lambda: "cpu"))
+    monkeypatch.setattr(fm, "_release", lambda torch, device: released.append(device.type))
+    out = enc.embed(img, np.zeros((img.n_spectra, 3), np.float32))
+    assert sizes[:3] == [32, 16, 8] and max(sizes[3:]) == 8  # halved until it fits
+    assert sum(s for s in sizes if s <= 8) == img.n_spectra  # every spectrum once
+    expected = [float(np.asarray(img.reader.mz(i))[:2].sum()) for i in range(img.n_spectra)]
+    np.testing.assert_allclose(out[:, 0], expected, rtol=1e-5)
+    assert len(released) == 3  # after each failed batch and at the end
+
+    class Hopeless(Model):
+        def __call__(self, **_kw):
+            raise torch.OutOfMemoryError("CUDA out of memory")
+
+    with pytest.raises(torch.OutOfMemoryError):  # not even one spectrum fits
+        fm.SpectrumEncoder(Hopeless(), processor, card).embed(img, np.zeros((35, 3)), None, 4)
+
+
+def test_embed_batches_by_length_when_padding_is_masked(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    rng = np.random.default_rng(3)
+    mz = [np.sort(rng.uniform(100, 900, n)) for n in rng.integers(1, 40, 30)]
+    reader = SimpleNamespace(mz=lambda i: mz[i], intensities=lambda i: np.ones_like(mz[i]))
+    image = SimpleNamespace(
+        reader=reader, index=SimpleNamespace(int_offset=np.arange(30)[::-1]), n_spectra=30
+    )
+    monkeypatch.setattr(fm, "is_centroided", lambda _image: True)
+    monkeypatch.setattr(fm.SpectrumEncoder, "device", staticmethod(lambda: "cpu"))
+    widths = []
+
+    class Model:
+        def eval(self):
+            return self
+
+        def requires_grad_(self, _flag):
+            return self
+
+        def to(self, _device):
+            return self
+
+        def __call__(self, mz_values, intensity_values, attention_mask):
+            widths.append(mz_values.shape[1])
+            pooled = (mz_values * attention_mask).sum(1, keepdim=True)  # padding is masked
+            return SimpleNamespace(pooler_output=pooled.repeat(1, 2))
+
+    def processor(mz, inten, centroided, return_tensors):
+        width = max(len(m) for m in mz)
+        t = torch.tensor(np.stack([np.pad(m, (0, width - len(m))) for m in mz]))
+        mask = torch.tensor(np.stack([np.arange(width) < len(m) for m in mz]))
+        return {"mz_values": t, "intensity_values": t, "attention_mask": mask}
+
+    def embed(trim):
+        widths.clear()
+        card = dataclasses.replace(fm.MODELS["ostanes"], batch_size=8, trim_padding=trim)
+        enc = fm.SpectrumEncoder(Model(), processor, card)
+        return enc.embed(image, np.zeros((30, 2), np.float32)), list(widths)
+
+    trimmed, trimmed_widths = embed(True)
+    plain, plain_widths = embed(False)
+    np.testing.assert_allclose(trimmed, plain)  # same embeddings, row for row
+    np.testing.assert_allclose(trimmed[:, 0], [m.sum() for m in mz])
+    lengths = sorted(len(m) for m in mz)
+    assert trimmed_widths == [max(lengths[i : i + 8]) for i in range(0, 30, 8)]  # short first
+    assert sum(trimmed_widths) < sum(plain_widths)  # less padding
+
+
+def test_avoid_jit_kernels_without_a_compiler(monkeypatch):
+    import os
+    import sys
+    import types
+
+    monkeypatch.delenv("TORCH_DISABLE_NATIVE_JIT", raising=False)
+    monkeypatch.setattr(fm, "can_compile_triton", lambda: True)
+    assert not fm.avoid_jit_kernels()  # torch keeps its compiled kernels
+    assert "TORCH_DISABLE_NATIVE_JIT" not in os.environ
+
+    monkeypatch.setattr(fm, "can_compile_triton", lambda: False)
+    dropped = []
+    fake = {"torch": types.ModuleType("torch"), "torch._native": types.ModuleType("torch._native")}
+    for name in ("triton_utils", "cutedsl_utils"):  # helion_utils missing: skipped
+        module = types.ModuleType(f"torch._native.{name}")
+        module.deregister_op_overrides = lambda name=name: dropped.append(name)
+        fake[f"torch._native.{name}"] = module
+    for key, module in fake.items():
+        monkeypatch.setitem(sys.modules, key, module)
+    assert fm.avoid_jit_kernels()
+    assert os.environ["TORCH_DISABLE_NATIVE_JIT"] == "1"
+    assert dropped == ["triton_utils", "cutedsl_utils"]
+
+
+def test_can_compile_triton_needs_a_compiler_and_python_headers(tmp_path, monkeypatch):
+    import shutil
+    import sysconfig
+
+    schemes = []
+
+    def get_paths(scheme):
+        schemes.append(scheme)
+        return {"include": str(tmp_path)}
+
+    monkeypatch.setattr(sysconfig, "get_paths", get_paths)
+    monkeypatch.setattr(sysconfig, "get_default_scheme", lambda: "posix_local")
+    monkeypatch.setenv("CC", "/usr/bin/cc")
+    assert not fm.can_compile_triton()  # no Python.h: Slicer ships only pyconfig.h
+    (tmp_path / "Python.h").write_text("")
+    assert fm.can_compile_triton()
+    assert schemes == ["posix_prefix", "posix_prefix"]  # Debian's scheme, as Triton maps it
+
+    monkeypatch.delenv("CC")
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    assert not fm.can_compile_triton()
+
+
+def test_cache_follows_the_weights_not_the_code():
+    card = fm.MODELS["ostanes"]
+    code_only = dataclasses.replace(card, revision="f" * 40)
+    assert fm.cache_name(code_only) == fm.cache_name(card)
+    assert card.weights_revision[:12] in fm.cache_name(card)
+    retrained = dataclasses.replace(card, weights_revision="e" * 40)
+    assert fm.cache_name(retrained) != fm.cache_name(card)
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_load_falls_back_when_fused_kernels_fail(monkeypatch, works):
+    import sys
+    import types
+
+    loads = []
+
+    class Model:
+        def eval(self):
+            return self
+
+        def requires_grad_(self, _flag):
+            return self
+
+    class AutoModel:
+        @staticmethod
+        def from_pretrained(repo, **kw):
+            loads.append(kw.get("slot_attention_backend"))
+            return Model()
+
+    class AutoProcessor:
+        @staticmethod
+        def from_pretrained(repo, **kw):
+            return object()
+
+    transformers = types.ModuleType("transformers")
+    transformers.AutoModel, transformers.AutoProcessor = AutoModel, AutoProcessor
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    monkeypatch.setattr(fm, "avoid_jit_kernels", lambda: False)
+    monkeypatch.setattr(fm.SpectrumEncoder, "_cuda_triton", staticmethod(lambda: True))
+    monkeypatch.setattr(fm.SpectrumEncoder, "_runs_on_gpu", lambda self: works)
+    monkeypatch.setattr(fm.SpectrumEncoder, "_loaded", {})
+
+    encoder = fm.SpectrumEncoder.load("ostanes")
+    assert isinstance(encoder.model, Model)
+    assert loads == (["triton"] if works else ["triton", None])
+
+    fm.SpectrumEncoder._loaded.clear()
+    loads.clear()
+    monkeypatch.setattr(fm.SpectrumEncoder, "_cuda_triton", staticmethod(lambda: False))
+    fm.SpectrumEncoder.load("ostanes")
+    assert loads == [None]  # no CUDA or no compiler: never asked for
+
+
+def test_runs_on_gpu_reports_a_failing_kernel(monkeypatch):
+    pytest.importorskip("torch")
+    released = []
+
+    class Model:
+        def eval(self):
+            return self
+
+        def requires_grad_(self, _flag):
+            return self
+
+        def to(self, _device):
+            return self
+
+    def processor(mz, inten, centroided, return_tensors):
+        assert len(mz) == len(inten) == len(centroided) == 2
+        return {"mz_values": 0, "intensity_values": 0, "attention_mask": 0, "extra": 0}
+
+    card = dataclasses.replace(fm.MODELS["ostanes"], autocast=None)
+    enc = fm.SpectrumEncoder(Model(), processor, card)
+    monkeypatch.setattr(fm, "_release", lambda torch, device: released.append(device.type))
+    seen = []
+    monkeypatch.setattr(enc, "_forward", lambda batch, device: seen.append(sorted(batch)))
+    assert enc._runs_on_gpu()
+    assert seen == [["attention_mask", "intensity_values", "mz_values"]]
+
+    def fail(batch, device):
+        raise RuntimeError("Failed to find C compiler")
+
+    monkeypatch.setattr(enc, "_forward", fail)
+    assert not enc._runs_on_gpu()
+    assert released == ["cuda", "cuda"]

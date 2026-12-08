@@ -50,6 +50,14 @@ Every pixel's spectrum is embedded once per image, then cached in
 `.imzDesk/<stem>.cache/`, so later experiments and false-RGB renderings with
 the same model start at once. Embedding is much faster on a GPU.
 
+On Linux with an NVIDIA GPU, Ostanes runs about three times faster with its fused
+[Triton](https://triton-lang.org/) kernels. They are used automatically when
+Triton can compile them, which needs a C compiler (e.g. `build-essential` on
+Ubuntu) and the Python 3.12 headers (`Python.h`, which Slicer does not ship:
+copy the `Include` folder of the CPython source of Slicer's Python version into
+`lib/Python/include/python3.12` in Slicer's folder). Otherwise the portable
+kernels are used, with the same embeddings.
+
 If a model's repository is private or gated, set a token with access to it
 under *Hugging Face token…* in the imzDesk menu. Without one, the `HF_TOKEN`
 environment variable or the login stored by `hf auth login` is used.

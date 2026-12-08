@@ -3,7 +3,7 @@
 The encoders are pretrained models on the Hugging Face Hub, loaded with
 ``trust_remote_code`` and only used for inference. Every pixel's spectrum is
 embedded once per image and cached in the image's cache folder, keyed by the
-model's exact commit, so modeling and false-RGB rendering reuse it.
+commit of the model's weights, so modeling and false-RGB rendering reuse it.
 
 Importing this module is cheap: torch and transformers are only imported when
 an embedding is actually computed. In Slicer, torch comes from the PyTorch
@@ -12,6 +12,7 @@ extension (see :func:`missing_dependencies`).
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import logging
 import threading
@@ -60,7 +61,11 @@ class ModelCard:
     repo : str
         Hub repository.
     revision : str
-        Commit the weights and code are pinned to; caches are keyed by it.
+        Commit the weights and code are loaded from.
+    weights_revision : str
+        Commit that last changed the weights or how spectra are processed.
+        Caches are keyed by it, so moving ``revision`` to a release that only
+        changes code (a faster kernel) keeps them.
     dim : int
         Embedding size.
     autocast : str or None
@@ -69,16 +74,27 @@ class ModelCard:
         Spectra per forward pass.
     description : str
         One line shown in the workbench.
+    trim_padding : bool
+        Whether padding never changes an embedding (the model masks it), so
+        spectra may be batched with others of similar length and padded only to
+        the longest of them. Much faster when peak counts vary.
+    triton_kwargs : tuple of (str, object) pairs
+        ``from_pretrained`` options that switch on the model's fused Triton
+        kernels, used when :func:`can_compile_triton` allows (see
+        :meth:`SpectrumEncoder.load`). Empty when it has none.
     """
 
     name: str
     title: str
     repo: str
     revision: str
+    weights_revision: str
     dim: int
     autocast: str | None
     batch_size: int
     description: str
+    trim_padding: bool = False
+    triton_kwargs: tuple[tuple[str, Any], ...] = ()
 
 
 MODELS: dict[str, ModelCard] = {
@@ -86,17 +102,21 @@ MODELS: dict[str, ModelCard] = {
         name="ostanes",
         title="Ostanes",
         repo="aryan-f/ostanes",
-        revision="116d67ffbe5db2ab45416aa6b7da01a04c3abfb0",
+        revision="0e367f96a5be35f25909d59c52ab3a3da13dd592",
+        weights_revision="cb2e1a47dca09ed39226e0e5c3059753f6d9959e",
         dim=512,
         autocast="bfloat16",
-        batch_size=64,
+        batch_size=32,
         description="MS1 encoder pretrained on mass spectrometry images.",
+        trim_padding=True,  # its processor pads each batch to its longest spectrum
+        triton_kwargs=(("slot_attention_backend", "triton"),),  # about 3x faster
     ),
     "dreams": ModelCard(
         name="dreams",
         title="DreaMS",
         repo="aryan-f/DreaMS",
         revision="fbf732a6bc7fd7c36317d1a3b0d6f0146ad9c178",
+        weights_revision="fbf732a6bc7fd7c36317d1a3b0d6f0146ad9c178",
         dim=1024,
         autocast=None,  # its Fourier features of raw m/z need float32
         batch_size=256,
@@ -128,7 +148,7 @@ def is_centroided(image: Image) -> bool:
 
 def cache_name(card: ModelCard) -> str:
     """Name of an image's cached embeddings for ``card``."""
-    return f"emb-{card.name}-{card.revision[:12]}-v{EMBEDDING_VERSION}"
+    return f"emb-{card.name}-{card.weights_revision[:12]}-v{EMBEDDING_VERSION}"
 
 
 def has_embeddings(cache: ImageCache, name: str) -> bool:
@@ -156,6 +176,57 @@ def _import_failure(exc: BaseException) -> str:
     )
 
 
+def can_compile_triton() -> bool:
+    """Whether Triton can build its kernels here.
+
+    Triton compiles a small Python extension the first time it runs, which needs
+    a C compiler and the headers of the running Python. Slicer ships without the
+    headers, and most workbench machines have no compiler.
+    """
+    import os
+    import shutil
+    import sysconfig
+    from pathlib import Path
+
+    if not (os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang")):
+        return False
+    scheme = sysconfig.get_default_scheme()
+    if scheme == "posix_local":  # as Triton does, for Debian's system Python
+        scheme = "posix_prefix"
+    include = sysconfig.get_paths(scheme=scheme).get("include")
+    return bool(include) and (Path(include) / "Python.h").is_file()
+
+
+def avoid_jit_kernels() -> bool:
+    """Keep torch on its built-in kernels when Triton cannot compile.
+
+    Since 2.14, torch sends some operations to kernels it compiles on first use
+    with Triton (Ostanes' slot attention meets one, a batched outer product,
+    whenever a chunk of peaks holds a single peak). Where
+    :func:`can_compile_triton` says no, those kernels are switched off: the
+    built-in ones give the same results.
+
+    Returns
+    -------
+    bool
+        Whether they were switched off.
+    """
+    import os
+    import sys
+
+    if can_compile_triton():
+        return False
+    os.environ["TORCH_DISABLE_NATIVE_JIT"] = "1"  # read when torch is first imported
+    if "torch" in sys.modules:  # already imported: take back what it registered
+        for name in ("triton_utils", "cutedsl_utils", "helion_utils"):
+            try:
+                module = importlib.import_module(f"torch._native.{name}")
+                module.deregister_op_overrides()
+            except Exception:  # older or newer torch without these
+                pass
+    return True
+
+
 class SpectrumEncoder:
     """A frozen pretrained encoder mapping raw spectra to embeddings.
 
@@ -175,6 +246,10 @@ class SpectrumEncoder:
     def load(cls, name: str, token: str | None = None) -> SpectrumEncoder:
         """Download (once) and load a model of :data:`MODELS`; one is kept in memory.
 
+        On CUDA, a model's fused Triton kernels (:attr:`ModelCard.triton_kwargs`)
+        are used when :func:`can_compile_triton` allows. They are tried once on
+        a tiny batch, and the model is loaded again without them if that fails.
+
         Parameters
         ----------
         name : str
@@ -183,6 +258,7 @@ class SpectrumEncoder:
             Hugging Face token for private or gated models. By default the
             ``HF_TOKEN`` variable or the stored ``hf auth login`` is used.
         """
+        avoid_jit_kernels()
         try:
             from transformers import AutoModel, AutoProcessor
         except ImportError as exc:  # transformers hides the cause behind a generic message
@@ -195,19 +271,58 @@ class SpectrumEncoder:
                 return cls._loaded[key]
             log.info("loading %s from %s@%s", card.title, card.repo, card.revision[:10])
             kw = {"revision": card.revision, "trust_remote_code": True, "token": token or None}
+            fused = dict(card.triton_kwargs) if card.triton_kwargs and cls._cuda_triton() else {}
             try:
-                model = AutoModel.from_pretrained(card.repo, **kw)
+                model = AutoModel.from_pretrained(card.repo, **kw, **fused)
                 processor = AutoProcessor.from_pretrained(card.repo, **kw)
+                encoder = cls(model, processor, card)
+                if fused and not encoder._runs_on_gpu():
+                    encoder = cls(AutoModel.from_pretrained(card.repo, **kw), processor, card)
             except OSError as exc:  # no connection, or no access to the repository
                 raise RuntimeError(
                     f"Could not load {card.title} from the Hugging Face repository "
                     f"{card.repo}: {exc}\nCheck the internet connection; if the repository "
                     "is private or gated, set a Hugging Face token with access to it."
                 ) from exc
-            encoder = cls(model, processor, card)
             cls._loaded.clear()
             cls._loaded[key] = encoder
             return encoder
+
+    @staticmethod
+    def _cuda_triton() -> bool:
+        """Whether Triton kernels can be compiled and run on a CUDA device here."""
+        import torch
+
+        return torch.cuda.is_available() and can_compile_triton()
+
+    def _runs_on_gpu(self) -> bool:
+        """Whether the model embeds a tiny batch on the GPU (compiling its kernels)."""
+        import torch
+
+        device = torch.device("cuda")
+        spectra = [np.array([100.0, 250.0, 700.0]), np.array([150.0])]
+        inputs = self.processor(
+            spectra, [np.ones(3), np.ones(1)], centroided=[True, True], return_tensors="pt"
+        )
+        dtype = getattr(torch, self.card.autocast or "bfloat16")
+        try:
+            self.model.to(device)
+            with (
+                torch.inference_mode(),
+                torch.autocast("cuda", dtype=dtype, enabled=self.card.autocast is not None),
+            ):
+                self._forward(
+                    {k: inputs[k] for k in ("mz_values", "intensity_values", "attention_mask")},
+                    device,
+                )
+            return True
+        except Exception as exc:  # a compiler or driver problem: use the portable kernels
+            log.warning(
+                "%s's fused kernels failed (%s); using the portable ones", self.card.title, exc
+            )
+            return False
+        finally:
+            _release(torch, device)
 
     @staticmethod
     def device() -> str:
@@ -226,7 +341,14 @@ class SpectrumEncoder:
         progress: Progress | None = None,
         batch_size: int | None = None,
     ) -> np.ndarray:
-        """Embed every spectrum of ``image`` into ``out`` (``(n_spectra, dim)``)."""
+        """Embed every spectrum of ``image`` into ``out`` (``(n_spectra, dim)``).
+
+        Spectra are read in on-disk order, :data:`WINDOW` at a time; with
+        ``card.trim_padding`` each window is batched by peak count. When a batch
+        does not fit in GPU memory (another program holds some of it), it is
+        retried with half as many spectra. The GPU memory torch keeps
+        for reuse is given back at the end, so an idle workbench does not hold it.
+        """
         import torch
 
         device = torch.device(self.device())
@@ -237,30 +359,68 @@ class SpectrumEncoder:
         centroided = is_centroided(image)
         step = batch_size or self.card.batch_size
         self.model.to(device)
-        with (
-            torch.inference_mode(),
-            torch.autocast(
-                device.type,
-                dtype=getattr(torch, autocast or "bfloat16"),
-                enabled=autocast is not None,
-            ),
-        ):
-            for s in range(0, order.size, step):
-                idx = order[s : s + step]
-                mz = [np.array(reader.mz(int(i))) for i in idx]
-                inten = [np.array(reader.intensities(int(i))) for i in idx]
-                batch = self.processor(
-                    mz, inten, centroided=[centroided] * len(idx), return_tensors="pt"
-                )
-                inputs = {
-                    k: batch[k].to(device)
-                    for k in ("mz_values", "intensity_values", "attention_mask")
-                }
-                result = self.model(**inputs).pooler_output
-                out[idx] = result.float().cpu().numpy()
-                if progress is not None:
-                    progress(min(1.0, (s + idx.size) / order.size))
+        try:
+            with (
+                torch.inference_mode(),
+                torch.autocast(
+                    device.type,
+                    dtype=getattr(torch, autocast or "bfloat16"),
+                    enabled=autocast is not None,
+                ),
+            ):
+                s = 0
+                while s < order.size:
+                    trim = self.card.trim_padding
+                    idx = order[s : s + (max(WINDOW, step) if trim else step)]
+                    inputs = self._prepare(reader, idx, centroided)
+                    lengths = inputs["attention_mask"].sum(1).numpy()
+                    # shortest first: each batch is padded only to its own longest spectrum
+                    rank = np.argsort(lengths, kind="stable") if trim else np.arange(idx.size)
+                    b = 0
+                    while b < rank.size:
+                        rows = rank[b : b + step]
+                        batch = {k: v[torch.as_tensor(rows)] for k, v in inputs.items()}
+                        if trim:
+                            width = int(lengths[rows].max())
+                            batch = {k: v[:, :width] for k, v in batch.items()}
+                        try:
+                            out[idx[rows]] = self._forward(batch, device)
+                        except torch.OutOfMemoryError:
+                            if step == 1:
+                                raise
+                            _release(torch, device)
+                            step = max(1, step // 2)
+                            log.warning("GPU memory is short: embedding %d spectra at a time", step)
+                            continue
+                        b += rows.size
+                        if progress is not None:
+                            progress(min(1.0, (s + b) / order.size))
+                    s += idx.size
+        finally:
+            _release(torch, device)
         return out
+
+    def _prepare(self, reader, idx: np.ndarray, centroided: bool) -> dict:
+        """The processor's padded inputs for spectra ``idx``, on the CPU."""
+        mz = [np.array(reader.mz(int(i))) for i in idx]
+        inten = [np.array(reader.intensities(int(i))) for i in idx]
+        batch = self.processor(mz, inten, centroided=[centroided] * len(idx), return_tensors="pt")
+        return {k: batch[k] for k in ("mz_values", "intensity_values", "attention_mask")}
+
+    def _forward(self, batch: dict, device) -> np.ndarray:
+        inputs = {k: v.to(device) for k, v in batch.items()}
+        return self.model(**inputs).pooler_output.float().cpu().numpy()
+
+
+WINDOW = 512
+"""Spectra read and prepared together, then batched by peak count (see
+:attr:`ModelCard.trim_padding`)."""
+
+
+def _release(torch, device) -> None:
+    """Give the GPU memory torch keeps for reuse back to the system."""
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
 
 
 def embeddings(
