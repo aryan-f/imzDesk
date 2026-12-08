@@ -300,17 +300,23 @@ are dropped.
 ### `Image.mean_spectrum()` {#image-mean_spectrum}
 
 ```python
-mean_spectrum(*, progress: Progress | None = None) -> tuple[np.ndarray, np.ndarray]
+mean_spectrum(
+    *,
+    indices: np.typing.ArrayLike | None = None,
+    progress: Progress | None = None,
+) -> tuple[np.ndarray, np.ndarray]
 ```
 
-Mean spectrum over all pixels.
+Mean spectrum over all pixels, or over some of them.
 
 In continuous mode this is exact. In processed mode, spectra are
 accumulated on a regular grid whose spacing matches the median spacing
-of the longest spectrum (capped at 200,000 points).
+of the longest spectrum of the image (capped at 200,000 points), so
+the mean spectra of different regions share a grid.
 
 **Parameters**
 
+- **`indices`** : `array-like of int` — Only average these spectra (e.g. `image.pixel_index[mask]`, leaving out the `-1` of pixels without one). Defaults to all spectra; repeated indices count once.
 - **`progress`** : `callable` — Called with the completed fraction while scanning.
 
 **Returns**

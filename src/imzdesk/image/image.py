@@ -588,15 +588,25 @@ class Image:
         self._scan(update, idx, progress)
         return out
 
-    def mean_spectrum(self, *, progress: Progress | None = None) -> tuple[np.ndarray, np.ndarray]:
-        """Mean spectrum over all pixels.
+    def mean_spectrum(
+        self,
+        *,
+        indices: np.typing.ArrayLike | None = None,
+        progress: Progress | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Mean spectrum over all pixels, or over some of them.
 
         In continuous mode this is exact. In processed mode, spectra are
         accumulated on a regular grid whose spacing matches the median spacing
-        of the longest spectrum (capped at 200,000 points).
+        of the longest spectrum of the image (capped at 200,000 points), so
+        the mean spectra of different regions share a grid.
 
         Parameters
         ----------
+        indices : array-like of int, optional
+            Only average these spectra (e.g. ``image.pixel_index[mask]``,
+            leaving out the ``-1`` of pixels without one). Defaults to all
+            spectra; repeated indices count once.
         progress : callable, optional
             Called with the completed fraction while scanning.
 
@@ -604,6 +614,12 @@ class Image:
         -------
         mz, intensity : ndarray of float32
         """
+        idx = None if indices is None else np.unique(np.asarray(indices, dtype=np.int64))
+        if idx is not None:
+            if idx.size == 0:
+                raise ValueError("no spectra to average")
+            if idx[0] < 0 or idx[-1] >= self.n_spectra:
+                raise IndexError(f"spectrum indices must lie in 0..{self.n_spectra - 1}")
         shared = self.reader.shared_mz
         total = np.zeros(1 if shared is None else shared.size, dtype=np.float64)
         if shared is not None:
@@ -626,8 +642,9 @@ class Image:
                 ok = (b >= 0) & (b < grid.size)
                 total[:] += np.bincount(b[ok], weights=chunk.intensity[ok], minlength=grid.size)
 
-        self._scan(update, progress=progress)
-        return grid.astype(np.float32), (total / max(self.n_spectra, 1)).astype(np.float32)
+        self._scan(update, idx, progress)
+        count = self.n_spectra if idx is None else idx.size
+        return grid.astype(np.float32), (total / max(count, 1)).astype(np.float32)
 
     # -- metadata ---------------------------------------------------------------------------
     @property

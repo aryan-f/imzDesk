@@ -184,6 +184,26 @@ def test_mean_spectrum(request, fixture):
         np.testing.assert_allclose(mean, np.mean(syn.ints, axis=0), rtol=1e-5)
 
 
+@pytest.mark.parametrize("fixture", ["processed", "continuous"])
+def test_mean_spectrum_of_some_spectra(request, fixture):
+    syn = request.getfixturevalue(fixture)
+    img = Image(syn.path)
+    full_mz, _ = img.mean_spectrum()
+    picked = [3, 0, 5, 3]  # repeats count once
+    mz, mean = img.mean_spectrum(indices=picked)
+    np.testing.assert_array_equal(mz, full_mz)  # the same grid as the whole image
+    total = sum(syn.ints[i].sum() for i in (0, 3, 5)) / 3
+    assert mean.sum() == pytest.approx(total, rel=1e-4)
+    if syn.mode == "continuous":
+        np.testing.assert_allclose(mean, np.mean([syn.ints[i] for i in (0, 3, 5)], 0), rtol=1e-5)
+    with pytest.raises(ValueError, match="no spectra"):
+        img.mean_spectrum(indices=[])
+    with pytest.raises(IndexError):
+        img.mean_spectrum(indices=[-1])
+    with pytest.raises(IndexError):
+        img.mean_spectrum(indices=[img.n_spectra])
+
+
 def test_mean_spectrum_single_peak_spectra(tmp_path):
     from pyimzml.ImzMLWriter import ImzMLWriter
 
