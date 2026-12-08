@@ -91,7 +91,7 @@ class SidecarPaths:
 
     @property
     def labels(self) -> Path:
-        """``<stem>.labels.npy``: ``(h, w)`` uint8 label raster, ``0`` = unlabeled."""
+        """``<stem>.labels.npy``: ``(h, w)`` uint8 ids, ``0`` = Background, ``255`` = unlabeled."""
         return self.file("labels.npy")
 
     @property

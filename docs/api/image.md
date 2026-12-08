@@ -183,8 +183,8 @@ This is the usual starting point for training a pixel classifier.
 
 **Returns**
 
-- **`selection`** : `PixelSelection` — Pixels with a non-zero label and a spectrum.
-- **`y`** : `ndarray of uint8, shape (k,)` — Class id of each selected pixel, aligned with `selection`. See `label_classes` for the names.
+- **`selection`** : `PixelSelection` — Pixels with a class (*Background* included) and a spectrum.
+- **`y`** : `ndarray of uint8, shape (k,)` — Class id of each selected pixel, aligned with `selection`. See `label_classes` for the names; `0` is *Background*.
 
 **Examples**
 
@@ -367,15 +367,18 @@ Boolean `(h, w)` raster, `True` inside `crop` (everywhere without one).
 
 Type: `np.ndarray`
 
-Label raster, `(h, w)` uint8; `0` means unlabeled.
+Label raster, `(h, w)` uint8 of class ids.
 
-A stored raster whose shape does not match the image is ignored.
+`0` (`BACKGROUND`) is the *Background* class and
+`255` (`UNLABELED`) marks pixels without a class. A
+stored raster whose shape does not match the image is ignored, as if
+nothing were labeled.
 
 ### `Image.label_classes` <Badge type='info' text='property' /> {#image-label_classes}
 
 Type: `list[LabelClass]`
 
-The classes the label ids stand for (empty when none were saved).
+The classes the label ids stand for; *Background* (id `0`) is always one.
 
 ### `Image.save_labels()` {#image-save_labels}
 
@@ -390,8 +393,8 @@ Persist the label raster and, optionally, its classes.
 
 **Parameters**
 
-- **`labels`** : `array-like of int, shape (h, w)` — Class ids, `0` for unlabeled, at most 255.
-- **`classes`** : `list of LabelClass` — Replace the stored classes. When omitted the stored classes are kept.
+- **`labels`** : `array-like of int, shape (h, w)` — Class ids: `0` for *Background*, `255` for unlabeled.
+- **`classes`** : `list of LabelClass` — Replace the stored classes (*Background* is added when missing). When omitted the stored classes are kept.
 
 **Raises**
 

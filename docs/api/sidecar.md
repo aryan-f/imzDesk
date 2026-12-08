@@ -9,11 +9,29 @@ For an image `<dir>/<stem>.imzML`, everything imzDesk persists lives in
 YAML files are UTF-8 and validated with pydantic; arrays are `.npy`. All
 writes are atomic, so a crash never leaves a half-written file.
 
+## `BACKGROUND` {#background}
+
+Value: `0`
+
+Label value of the *Background* class, which every label set has.
+
+## `BACKGROUND_NAME` {#background_name}
+
+Value: `'Background'`
+
+Name of the class with label value `BACKGROUND`.
+
 ## `SIDECAR_DIR` {#sidecar_dir}
 
 Value: `'.imzDesk'`
 
 Name of the hidden directory that holds sidecar files, next to the images.
+
+## `UNLABELED` {#unlabeled}
+
+Value: `255`
+
+Label value of pixels without a class.
 
 ## `Crop` {#crop}
 
@@ -78,11 +96,23 @@ class LabelClass(*,
 
 A segmentation class.
 
+Value `BACKGROUND` (`0`) is always the *Background* class, and no
+other class may be called that; `UNLABELED` (`255`) marks pixels
+without a class and is never a class.
+
 **Attributes**
 
-- **`id`** : `int` — Value stored in the label raster, `1`–`255`.
+- **`id`** : `int` — Value stored in the label raster, `0`–`254`.
 - **`name`** : `str` — Display name.
 - **`color`** : `str` — Hex colour, `#rrggbb`.
+
+### `LabelClass.background()` <Badge type='info' text='classmethod' /> {#labelclass-background}
+
+```python
+background(color: str = BACKGROUND_COLOR) -> LabelClass
+```
+
+Return the *Background* class.
 
 ## `LabelSet` {#labelset}
 
@@ -95,7 +125,8 @@ class LabelSet(*,
 The classes used by one image's label raster.
 
 Stored in `<stem>.labels.yaml` next to `<stem>.labels.npy`, so an
-annotated image is self-describing.
+annotated image is self-describing. *Background* is always one of them
+(added first when missing).
 
 **Attributes**
 
@@ -233,7 +264,7 @@ registration(link: OpticalLink) -> Path
 
 Type: `Path`
 
-`<stem>.labels.npy`: `(h, w)` uint8 label raster, `0` = unlabeled.
+`<stem>.labels.npy`: `(h, w)` uint8 ids, `0` = Background, `255` = unlabeled.
 
 ### `SidecarPaths.label_classes` <Badge type='info' text='property' /> {#sidecarpaths-label_classes}
 

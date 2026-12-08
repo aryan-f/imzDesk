@@ -17,7 +17,15 @@ from importlib.metadata import PackageNotFoundError, version
 
 from imzdesk.image import Image, LinkedOptical, PixelSelection
 from imzdesk.optical import OpticalImage, open_optical
-from imzdesk.sidecar import Crop, ImageMetadata, LabelClass, OpticalLink, OpticalLinks
+from imzdesk.sidecar import (
+    BACKGROUND,
+    UNLABELED,
+    Crop,
+    ImageMetadata,
+    LabelClass,
+    OpticalLink,
+    OpticalLinks,
+)
 from imzdesk.spatial import AffineTransform
 
 try:
@@ -26,6 +34,8 @@ except PackageNotFoundError:  # pragma: no cover - running from a source tree
     __version__ = "0.0.0"
 
 __all__ = [
+    "BACKGROUND",
+    "UNLABELED",
     "AffineTransform",
     "Crop",
     "Image",

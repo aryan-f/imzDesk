@@ -8,6 +8,9 @@ writes are atomic, so a crash never leaves a half-written file.
 
 from imzdesk.sidecar.io import atomic_write, load_yaml, save_array, save_yaml
 from imzdesk.sidecar.models import (
+    BACKGROUND,
+    BACKGROUND_NAME,
+    UNLABELED,
     Crop,
     ImageMetadata,
     LabelClass,
@@ -18,7 +21,10 @@ from imzdesk.sidecar.models import (
 from imzdesk.sidecar.paths import SIDECAR_DIR, SidecarPaths
 
 __all__ = [
+    "BACKGROUND",
+    "BACKGROUND_NAME",
     "SIDECAR_DIR",
+    "UNLABELED",
     "Crop",
     "ImageMetadata",
     "LabelClass",

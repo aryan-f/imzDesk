@@ -9,6 +9,8 @@ import numpy as np
 import pytest
 from pyimzml.ImzMLWriter import ImzMLWriter
 
+from imzdesk import UNLABELED
+
 
 @dataclass
 class Synthetic:
@@ -102,7 +104,7 @@ def write_two_class(path: Path, *, seed: int = 0, shape=(8, 10)) -> Path:
                 inten[np.abs(mz - peak) < 2] += 50
                 wr.addSpectrum(mz, inten, (x + 1, y + 1))
     img = Image(path)
-    labels = np.zeros(shape, np.uint8)
+    labels = np.full(shape, UNLABELED, np.uint8)
     labels[:, : w // 3] = 1
     labels[:, w - w // 3 :] = 2
     img.save_labels(labels)

@@ -56,7 +56,8 @@ T = he.transform  # optical level-0 px -> MSI px, or None if not registered
   Raster shapes are `(height, width)`, with channels last.
 - Distances are in microns; resolution is microns per pixel, `(y_mpp, x_mpp)`.
   Pixels may be anisotropic.
-- Label rasters are `uint8`; `0` means unlabeled, `1`–`255` are class ids.
+- Label rasters are `uint8` class ids: `0` is always *Background* (`imzdesk.BACKGROUND`),
+  `255` marks unlabeled pixels (`imzdesk.UNLABELED`), and `1`–`254` are the other classes.
 - The registration maps **optical level-0 pixels → MSI pixels**.
 
 ## Sidecar files

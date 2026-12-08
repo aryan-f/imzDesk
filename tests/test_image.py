@@ -3,7 +3,7 @@ import pytest
 from PIL import Image as PILImage
 from pyimzml.ImzMLParser import ImzMLParser
 
-from imzdesk import AffineTransform, Crop, Image, ImageMetadata, LabelClass
+from imzdesk import UNLABELED, AffineTransform, Crop, Image, ImageMetadata, LabelClass
 from imzdesk.image import find_ibd
 from imzdesk.imzml import parse_imzml
 
@@ -228,31 +228,34 @@ def test_raster_and_select(processed):
 
 def test_labels_and_classes(processed):
     img = Image(processed.path)
-    assert img.labels.sum() == 0 and img.label_classes == []
-    lab = np.zeros(img.shape, np.uint8)
+    # nothing labeled: every pixel is unlabeled, and Background is always a class
+    assert (img.labels == UNLABELED).all()
+    assert [(c.id, c.name) for c in img.label_classes] == [(0, "Background")]
+    lab = np.full(img.shape, UNLABELED, np.uint8)
     lab[1, 1:3] = 2
     lab[0, 0] = 1  # no spectrum there
+    lab[2, 2] = 0  # Background is a class like the others
     img.save_labels(lab)  # without classes: allowed while none are stored
     np.testing.assert_array_equal(img.labels, lab)
     sel, y = img.labeled_pixels()
-    assert len(sel) == 2 and y.tolist() == [2, 2]
+    assert len(sel) == 3 and sorted(y.tolist()) == [0, 2, 2]
     classes = [LabelClass(id=1, name="Tumour", color="#ff0000"), LabelClass(id=2, name="Stroma")]
     img.save_labels(lab, classes)
-    assert [c.name for c in img.label_classes] == ["Tumour", "Stroma"]
+    assert [c.name for c in img.label_classes] == ["Background", "Tumour", "Stroma"]
     assert "Tumour" in img.sidecar.label_classes.read_text(encoding="utf-8")
     with pytest.raises(ValueError, match="without a class"):
         img.save_labels(np.full(img.shape, 3, np.uint8))  # checked against stored classes
     with pytest.raises(ValueError, match="without a class"):
         img.save_labels(lab, [LabelClass(id=1, name="only")])
     img.save_label_classes([LabelClass(id=1, name="T"), LabelClass(id=2, name="S")])
-    assert img.label_classes[0].name == "T"
+    assert img.label_classes[1].name == "T"
     np.testing.assert_array_equal(img.labels, lab)
     with pytest.raises(ValueError, match="shape"):
         img.save_labels(lab[:2])
     with pytest.raises(ValueError, match=r"0\.\.255"):
         img.save_labels(np.full(img.shape, 300))
     np.save(img.sidecar.labels, np.zeros((2, 2), np.uint8))
-    assert img.labels.shape == img.shape and img.labels.sum() == 0
+    assert img.labels.shape == img.shape and (img.labels == UNLABELED).all()
 
 
 def test_metadata(processed):

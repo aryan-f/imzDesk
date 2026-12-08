@@ -17,6 +17,7 @@ import numpy as np
 from imzdesk.imzml import IbdReader, ImzMLIndex, SpectrumChunk, parse_imzml
 from imzdesk.optical import OpticalImage, open_optical
 from imzdesk.sidecar import (
+    UNLABELED,
     Crop,
     ImageMetadata,
     LabelClass,
@@ -386,10 +387,10 @@ class Image:
         Returns
         -------
         selection : PixelSelection
-            Pixels with a non-zero label and a spectrum.
+            Pixels with a class (*Background* included) and a spectrum.
         y : ndarray of uint8, shape (k,)
             Class id of each selected pixel, aligned with ``selection``. See
-            :attr:`label_classes` for the names.
+            :attr:`label_classes` for the names; ``0`` is *Background*.
 
         Examples
         --------
@@ -397,7 +398,7 @@ class Image:
         >>> X = pixels.binned()  # doctest: +SKIP
         """
         labels = self.labels
-        keep = labels > 0
+        keep = labels != UNLABELED
         if crop:
             keep &= self.crop_mask
         sel = self.select(keep)
@@ -696,9 +697,12 @@ class Image:
     # -- labels -----------------------------------------------------------------------------
     @property
     def labels(self) -> np.ndarray:
-        """Label raster, ``(h, w)`` uint8; ``0`` means unlabeled.
+        """Label raster, ``(h, w)`` uint8 of class ids.
 
-        A stored raster whose shape does not match the image is ignored.
+        ``0`` (:data:`~imzdesk.BACKGROUND`) is the *Background* class and
+        ``255`` (:data:`~imzdesk.UNLABELED`) marks pixels without a class. A
+        stored raster whose shape does not match the image is ignored, as if
+        nothing were labeled.
         """
         path = self.sidecar.labels
         if path.exists():
@@ -706,11 +710,11 @@ class Image:
             if arr.shape == self.shape:
                 return arr.astype(np.uint8, copy=False)
             log.warning("ignoring %s: shape %s != %s", path.name, arr.shape, self.shape)
-        return np.zeros(self.shape, dtype=np.uint8)
+        return np.full(self.shape, UNLABELED, dtype=np.uint8)
 
     @property
     def label_classes(self) -> list[LabelClass]:
-        """The classes the label ids stand for (empty when none were saved)."""
+        """The classes the label ids stand for; *Background* (id ``0``) is always one."""
         return load_yaml(LabelSet, self.sidecar.label_classes).classes
 
     def save_labels(
@@ -723,10 +727,10 @@ class Image:
         Parameters
         ----------
         labels : array-like of int, shape (h, w)
-            Class ids, ``0`` for unlabeled, at most 255.
+            Class ids: ``0`` for *Background*, ``255`` for unlabeled.
         classes : list of LabelClass, optional
-            Replace the stored classes. When omitted the stored classes are
-            kept.
+            Replace the stored classes (*Background* is added when missing).
+            When omitted the stored classes are kept.
 
         Raises
         ------
@@ -740,9 +744,14 @@ class Image:
         if arr.size and (arr.min() < 0 or arr.max() > 255):
             raise ValueError("label ids must lie in 0..255")
         label_set = LabelSet(classes=classes) if classes is not None else None
-        known = label_set.classes if label_set is not None else self.label_classes
-        if known:
-            missing = set(np.unique(arr).tolist()) - {0} - {c.id for c in known}
+        if label_set is not None:
+            known = label_set.classes
+        elif self.sidecar.label_classes.exists():
+            known = self.label_classes
+        else:
+            known = None
+        if known is not None:
+            missing = set(np.unique(arr).tolist()) - {UNLABELED} - {c.id for c in known}
             if missing:
                 raise ValueError(f"label ids without a class: {sorted(missing)}")
         save_array(arr.astype(np.uint8), self.sidecar.labels)

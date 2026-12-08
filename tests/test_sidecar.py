@@ -5,6 +5,7 @@ from pydantic import ValidationError
 
 from imzdesk.sidecar import (
     SIDECAR_DIR,
+    UNLABELED,
     Crop,
     ImageMetadata,
     LabelClass,
@@ -58,12 +59,32 @@ def test_crop():
 
 def test_label_classes():
     s = LabelSet(classes=[LabelClass(id=1, name="a"), LabelClass(id=7, name="b", color="#ff00AA")])
-    assert s.names() == {1: "a", 7: "b"} and s.classes[0].color == "#808080"
+    # Background (0) is always there, first when it was missing
+    assert s.names() == {0: "Background", 1: "a", 7: "b"} and s.classes[1].color == "#808080"
+    assert LabelSet().classes == [LabelClass.background()]
+    kept = LabelSet(classes=[LabelClass(id=3, name="c"), LabelClass.background("#123456")])
+    assert [c.id for c in kept.classes] == [3, 0] and kept.classes[1].color == "#123456"
     with pytest.raises(ValidationError):
         LabelSet(classes=[LabelClass(id=1, name="a")] * 2)
+    # files written before the Background rule: conflicting entries are skipped
+    old = LabelSet.model_validate(
+        {
+            "classes": [
+                {"id": 2, "name": "Background"},
+                {"id": 0, "name": "x"},
+                {"id": 1, "name": "a"},
+            ]
+        }
+    )
+    assert old.names() == {0: "Background", 1: "a"}
+    assert LabelSet.model_validate({"classes": [{"id": 0, "name": "background"}]}).names() == {
+        0: "Background"
+    }
     for bad in (
-        {"id": 0, "name": "a"},
-        {"id": 256, "name": "a"},
+        {"id": -1, "name": "a"},
+        {"id": UNLABELED, "name": "a"},  # 255 marks unlabeled pixels
+        {"id": 0, "name": "a"},  # 0 is Background
+        {"id": 4, "name": " background"},  # and nothing else is
         {"id": 1, "name": "a", "color": "red"},
     ):
         with pytest.raises(ValidationError):

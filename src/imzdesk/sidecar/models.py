@@ -2,9 +2,54 @@
 
 from __future__ import annotations
 
+import logging
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-__all__ = ["Crop", "ImageMetadata", "LabelClass", "LabelSet", "OpticalLink", "OpticalLinks"]
+__all__ = [
+    "BACKGROUND",
+    "BACKGROUND_NAME",
+    "UNLABELED",
+    "Crop",
+    "ImageMetadata",
+    "LabelClass",
+    "LabelSet",
+    "OpticalLink",
+    "OpticalLinks",
+]
+
+BACKGROUND = 0
+"""Label value of the *Background* class, which every label set has."""
+
+BACKGROUND_NAME = "Background"
+"""Name of the class with label value :data:`BACKGROUND`."""
+
+BACKGROUND_COLOR = "#999999"
+
+UNLABELED = 255
+"""Label value of pixels without a class."""
+
+log = logging.getLogger(__name__)
+
+
+def drop_background_conflicts(items):
+    """Drop classes that break the *Background* rule (files written before it).
+
+    Older files may call a class other than ``0`` "Background", or give ``0``
+    another name. Such entries are skipped with a warning instead of making
+    the whole file unreadable; their pixels then show up without a class.
+    """
+    if not isinstance(items, list):
+        return items
+    out = []
+    for item in items:
+        if isinstance(item, dict) and "id" in item and "name" in item:
+            is_bg = str(item["name"]).strip().casefold() == BACKGROUND_NAME.casefold()
+            if (item["id"] == BACKGROUND) != is_bg or (is_bg and item["name"] != BACKGROUND_NAME):
+                log.warning("ignoring class %r: Background is class %d", item, BACKGROUND)
+                continue
+        out.append(item)
+    return out
 
 
 class _Model(BaseModel):
@@ -128,26 +173,44 @@ class OpticalLinks(_Model):
 class LabelClass(_Model):
     """A segmentation class.
 
+    Value :data:`BACKGROUND` (``0``) is always the *Background* class, and no
+    other class may be called that; :data:`UNLABELED` (``255``) marks pixels
+    without a class and is never a class.
+
     Attributes
     ----------
     id : int
-        Value stored in the label raster, ``1``–``255``.
+        Value stored in the label raster, ``0``–``254``.
     name : str
         Display name.
     color : str
         Hex colour, ``#rrggbb``.
     """
 
-    id: int = Field(ge=1, le=255)
+    id: int = Field(ge=0, le=UNLABELED - 1)
     name: str
     color: str = Field(default="#808080", pattern=r"^#[0-9a-fA-F]{6}$")
+
+    @model_validator(mode="after")
+    def _background(self) -> LabelClass:
+        if self.id == BACKGROUND and self.name != BACKGROUND_NAME:
+            raise ValueError(f"class {BACKGROUND} must be called {BACKGROUND_NAME!r}")
+        if self.id != BACKGROUND and self.name.strip().casefold() == BACKGROUND_NAME.casefold():
+            raise ValueError(f"{BACKGROUND_NAME!r} is class {BACKGROUND}")
+        return self
+
+    @classmethod
+    def background(cls, color: str = BACKGROUND_COLOR) -> LabelClass:
+        """Return the *Background* class."""
+        return cls(id=BACKGROUND, name=BACKGROUND_NAME, color=color)
 
 
 class LabelSet(_Model):
     """The classes used by one image's label raster.
 
     Stored in ``<stem>.labels.yaml`` next to ``<stem>.labels.npy``, so an
-    annotated image is self-describing.
+    annotated image is self-describing. *Background* is always one of them
+    (added first when missing).
 
     Attributes
     ----------
@@ -155,7 +218,12 @@ class LabelSet(_Model):
         Classes with unique ids.
     """
 
-    classes: list[LabelClass] = Field(default_factory=list)
+    classes: list[LabelClass] = Field(default_factory=list, validate_default=True)
+
+    @field_validator("classes", mode="before")
+    @classmethod
+    def _legacy(cls, v):
+        return drop_background_conflicts(v)
 
     @field_validator("classes")
     @classmethod
@@ -163,6 +231,8 @@ class LabelSet(_Model):
         ids = [c.id for c in v]
         if len(ids) != len(set(ids)):
             raise ValueError("class ids must be unique")
+        if BACKGROUND not in ids:
+            v = [LabelClass.background(), *v]
         return v
 
     def names(self) -> dict[int, str]:
