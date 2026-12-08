@@ -5,9 +5,12 @@ from ImzDeskLib.metrics import SegmentationReport, segmentation_report
 from ImzDeskLib.processing import (
     RgbParams,
     apply_lut,
+    cluster,
+    cluster_colors,
     normalize,
     normalize_rows,
     percentile_scale,
+    reduce,
     reduce_to_rgb,
     umap_available,
 )
@@ -78,6 +81,80 @@ def test_reduce_to_rgb_edge_cases():
     assert emb.shape == (60, 3) and np.all(emb[:, 2] == 0)
     full = reduce_to_rgb(_clusters(n=20), "tsne", perplexity=3)
     assert full.shape == (20, 3)
+
+
+def test_reduce_dimensions():
+    X = _clusters(200)
+    emb, sample = reduce(X, "pca", 5, n_sample=150)
+    assert emb.shape == (200, 5) and sample.shape == (150,)
+    emb, sample = reduce(X, "pca", 2)
+    assert emb.shape == (200, 2) and sample is None
+    assert reduce(_clusters(d=4), "pca", 10)[0].shape == (60, 4)  # at most the features
+    with pytest.raises(ValueError):
+        reduce(X, "tsne", 4)
+    # more than three dimensions: the first three are shown
+    assert reduce_to_rgb(X, "pca", n_components=6).shape == (200, 3)
+
+
+@pytest.mark.parametrize("method", ["kmeans", "gmm", "hdbscan"])
+def test_cluster(method):
+    X = _clusters(300, d=3, shift=20)
+    X[:100, 1] += 20  # three groups of 100, 50 and 150
+    X[100:150, 2] += 20
+    labels = cluster(X, method, n_clusters=3, min_cluster_size=20, sample=np.arange(0, 300, 2))
+    assert labels.shape == (300,)
+    groups = [labels[:100], labels[100:150], labels[150:]]
+    tops = [np.bincount(g[g >= 0]).argmax() for g in groups]
+    assert len(set(tops)) == 3  # each group its own cluster
+    assert tops[2] == 0 and tops[1] == 2  # numbered by decreasing size
+    assert all((g == t).mean() > 0.9 for g, t in zip(groups, tops, strict=True))
+
+
+def test_cluster_without_sample_and_errors():
+    X = _clusters(80, d=2, shift=30)
+    labels = cluster(X, "hdbscan", min_cluster_size=10)
+    assert set(np.unique(labels[labels >= 0])) == {0, 1}
+    with pytest.raises(ValueError):
+        cluster(X, "none")
+
+
+def test_cluster_colors():
+    c = cluster_colors(25)
+    assert c.shape == (25, 3) and c.min() >= 0 and c.max() <= 1
+    assert len({tuple(np.round(r, 3)) for r in c}) == 25
+    assert cluster_colors(0).shape == (0, 3)
+
+
+def test_reduce_to_rgb_clusters():
+    X = _clusters(200, shift=20)
+    X[100:130, 1] += 20  # groups of 100, 30 and 70
+    seen = []
+    rgb = reduce_to_rgb(X, "pca", clustering="kmeans", n_clusters=3, progress=seen.append)
+    colours = {tuple(r) for r in np.round(rgb, 4)}
+    assert len(colours) == 3 and seen[-1] == 1.0
+    palette = cluster_colors(3)
+    np.testing.assert_allclose(rgb[:100], np.tile(palette[0], (100, 1)))  # largest first
+    np.testing.assert_allclose(rgb[100:130], np.tile(palette[2], (30, 1)))
+
+
+def test_rgb_params_stages():
+    # cache keys hold only what changes the result
+    pca = RgbParams().reduction_dump(50_000)
+    assert pca == {"method": "pca", "n_components": 3, "n_sample": 20_000, "seed": 0}
+    assert RgbParams().reduction_dump(500)["n_sample"] is None  # every pixel is fitted
+    assert RgbParams(perplexity=5, n_neighbors=4, clip=(2, 98)).reduction_dump(50_000) == pca
+    assert RgbParams(method="tsne", perplexity=5).reduction_dump()["perplexity"] == 5
+    umap = RgbParams(method="umap", perplexity=5).reduction_dump()
+    assert "perplexity" not in umap and umap["n_neighbors"] == 15
+    assert RgbParams().colour_dump() == {"clustering": "none", "clip": [1.0, 99.0]}
+    q = RgbParams(clustering="hdbscan", n_clusters=3, seed=4).colour_dump()
+    assert q == {"clustering": "hdbscan", "min_cluster_size": 50}
+    k = RgbParams(clustering="kmeans", clip=(5, 95), min_cluster_size=9).colour_dump()
+    assert k == {"clustering": "kmeans", "n_clusters": 8, "seed": 0}
+    with pytest.raises(ValidationError):
+        RgbParams(method="tsne", n_components=4)
+    kw = RgbParams(clustering="gmm").estimator_kwargs()
+    assert kw["clustering"] == "gmm" and kw["n_components"] == 3
 
 
 @pytest.mark.skipif(not umap_available(), reason="umap-learn not installed")
@@ -163,3 +240,34 @@ def test_jobs_run_report_and_cancel():
     with pytest.raises(Cancelled):
         job.result()
     runner.shutdown()
+
+
+def test_umap_is_pinned(monkeypatch):
+    import sys
+    import types
+
+    seen = {}
+
+    class FakeUMAP:
+        def __init__(self, n_components=2, random_state=None, n_neighbors=15, min_dist=0.1,
+                     compatibility_layout=None, n_jobs=-1):  # fmt: skip
+            seen.update(locals())
+
+        def fit_transform(self, X):
+            return np.asarray(X)[:, : seen["n_components"]]
+
+        def transform(self, X):
+            return self.fit_transform(X)
+
+    class OldUMAP(FakeUMAP):
+        def __init__(self, n_components=2, random_state=None, n_neighbors=15):
+            seen.clear()
+            seen.update(locals())
+
+    monkeypatch.setitem(sys.modules, "umap", types.SimpleNamespace(UMAP=FakeUMAP))
+    reduce(_clusters(), "umap", 3, n_neighbors=5, perplexity=9)
+    assert seen["compatibility_layout"] is True and seen["n_jobs"] == 1
+    assert seen["n_neighbors"] == 5
+    monkeypatch.setitem(sys.modules, "umap", types.SimpleNamespace(UMAP=OldUMAP))
+    reduce(_clusters(), "umap", 3)  # releases without these settings
+    assert "compatibility_layout" not in seen

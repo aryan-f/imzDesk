@@ -11,10 +11,14 @@ replaces Slicer's interface with its own:
   whether everything is saved, and a menu;
 - the **image browser** on the left;
 - the **views** in the middle: the MSI, the optical image and the spectrum plot;
-- the **inspector** on the right, whose pages (*Display*, *Labels*, *Optical
-  image*, *Metadata*) are picked from the icons along its edge;
+- the **inspector** on the right, whose pages (*Display*, *Optical image*,
+  *Labels*, *Metadata*) are picked from the icons along its edge;
 - the **status bar**, showing the pixel under the cursor, its value and class,
   and the progress of background work.
+
+The buttons at both ends of the tool bar (**Ctrl+B** and **Ctrl+Alt+B**) hide
+the image browser and the inspector to give the views more room, and bring
+them back at the width they had. imzDesk remembers which ones you closed.
 
 *Leave imzDesk* in the menu (or picking another module) brings Slicer's own
 interface back; the image stays loaded in the scene.
@@ -48,7 +52,8 @@ files. Right-click an image to copy its path or show it in your file manager.
 ## Navigating the views
 
 - **Drag** to pan, **scroll** to zoom at the cursor, **F** (or *Fit*) to fit the
-  image to its view. A fitted view stays fitted when panels are resized, until
+  image to its view. Dragging with the **right** (or middle) button pans with
+  any tool, even while a lasso is half drawn. A fitted view stays fitted when panels are resized, until
   you pan or zoom.
 - The layout buttons show the **MSI** alone, the MSI and the optical image
   **side by side** (*Split*), or the optical image as an **overlay** on the MSI
@@ -60,11 +65,16 @@ files. Right-click an image to copy its path or show it in your file manager.
 The *Display* page shows the image's size, pixel size, number of spectra and
 m/z range, and how it is rendered:
 
-- **TIC**, the total ion current, or **Ion**, the ion image of one m/z ± a
-  tolerance, in the selected colormap. **Contrast** sets the percentiles mapped
-  to the ends of the colormap; they are computed from the pixels inside the
-  crop, so a bright artefact outside the tissue does not wash the image out.
+- **Aggregative**: one value per pixel summarising its whole spectrum. The
+  method is the **TIC**, the total ion current.
+- **Selective**: one value per pixel from a chosen part of its spectrum. The
+  method is the **Ion image**, the intensities within one m/z ± a tolerance.
 - **False RGB** (see below).
+
+Aggregative and selective images are shown in the selected colormap.
+**Contrast** sets the percentiles mapped to the ends of the colormap; they are
+computed from the pixels inside the crop, so a bright artefact outside the
+tissue does not wash the image out.
 
 ### Spectra
 
@@ -100,24 +110,38 @@ whole image.
 
 ### False RGB
 
-Spectra are binned (bin width and m/z range), normalised (TIC, RMS, max or
-none, optionally log-transformed) and reduced to three dimensions with PCA,
-t-SNE or UMAP; each dimension becomes a colour channel. t-SNE and UMAP run on
-a random sample of pixels (*Advanced*), and the rest are placed by their
-nearest neighbours.
+A false-RGB rendering has three stages, each picked in the row named after it:
 
-Instead of binned spectra, *Features* can reduce the embeddings of a
-foundation model, **Ostanes** or **DreaMS** (see
-[Modeling](./modeling#foundation-models) for what they need). The first
-rendering embeds every spectrum of the image, which takes a while; the
-embeddings are cached and shared with modeling.
+1. **Input**: what describes each pixel. *Binned spectra* are binned (bin
+   width and m/z range) and normalised (TIC, RMS, max or none, optionally
+   log-transformed). The embeddings of a foundation model, **Ostanes** or
+   **DreaMS**, can be used instead (see
+   [Modeling](./modeling#foundation-models) for what they need). The first
+   rendering embeds every spectrum of the image, which takes a while; the
+   embeddings are cached and shared with modeling.
+2. **Reduction**: dimension reduction with PCA, t-SNE or UMAP, to a number of
+   *Dimensions* (t-SNE gives at most three). t-SNE and UMAP run on a random
+   sample of pixels (*Advanced*), and the rest are placed by their nearest
+   neighbours.
+3. **Clustering**, optional. With *None*, the first three dimensions are shown
+   as red, green and blue. Otherwise the reduced pixels (all their dimensions)
+   are clustered and every cluster gets its own colour, the largest first:
+   **k-means** and **Gaussian mixture** find a set number of clusters,
+   **HDBSCAN** finds the number itself and leaves outliers grey.
+
+*Advanced* only shows the settings of the chosen methods.
 
 Save parameter sets you like as **presets**. Presets are stored in your Slicer
 settings, so they are available in every workspace.
 
-Binned spectra and embeddings are cached in `.imzDesk/<stem>.cache/`, keyed by
-the image files' size and modification time, so recomputing with the same
-parameters is instant. The cache can be deleted at any time.
+Binned spectra, embeddings, reductions and renderings are cached in
+`.imzDesk/<stem>.cache/`, so recomputing with the same parameters is instant.
+Results are named only by the parameters that matter to each step, never by
+where the image is, so the same files opened from another workspace, a symlink
+or another mount point share one cache. Images are not checked for changes:
+after replacing an image's files, delete its cache folder. Changing only the colouring (clustering,
+clip percentiles) reuses the reduction, so t-SNE and UMAP do not run again. The
+cache can be deleted at any time.
 
 ## Metadata
 
@@ -138,17 +162,20 @@ saved* and the status bar gives the reason.
 
 | Keys | Action |
 | --- | --- |
-| **V**, **P**, **C**, **B**, **E**, **W**, **L** | Navigate, Probe, Crop, Brush, Eraser, Magic wand, Landmarks |
-| **Esc** / **Enter** | Back to Navigate (cancelling a crop) / apply the crop |
+| **V**, **P**, **C**, **M**, **L**, **W**, **B**, **E**, **K** | Navigate, Probe, Crop, Marquee, Lasso, Magic wand, Brush, Eraser, Landmarks |
+| **Shift+M** / **Shift+L** | Next marquee / lasso shape |
+| **Esc** / **Enter** | Drop the shape being drawn, or back to Navigate (cancelling a crop) / close the lasso, or apply the crop |
+| **Backspace** | Remove the lasso's last corner or point |
 | **←** / **→** | Previous / next image |
+| **Right-drag** | Pan, whatever the tool |
 | **F** | Fit the image to the view |
 | **S** | Spectrum plot |
 | **1** – **9** | Pick a class |
 | **[** / **]** | Smaller / larger brush |
-| **O** | Overwrite labels |
 | **Alt+↑** / **Alt+↓** | Move the selected class up / down |
 | **Ctrl+Z** / **Ctrl+Shift+Z** | Undo / redo a label edit |
 | **Ctrl+1** / **Ctrl+2** | Images / Modeling |
+| **Ctrl+B** / **Ctrl+Alt+B** | Show or hide the image list / the side panel |
 | **Ctrl+O** | Open a workspace |
 | **Ctrl+S** | Save now |
 

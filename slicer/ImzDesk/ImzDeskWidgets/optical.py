@@ -383,7 +383,7 @@ class OpticalPage(Page):
         self.kind = Segmented([(k, v, None) for k, v in KIND_LABELS.items()], self._on_kind)
         self.kind.set_value("affine")
         b.addWidget(self.kind)
-        self.place_button = button(_("Place landmarks"), "map-pin", _("Landmark tool (L)"))
+        self.place_button = button(_("Place landmarks"), "map-pin", _("Landmark tool (K)"))
         self.place_button.checkable = True
         b.addWidget(self.place_button)
         self.step_hint = hint("")
@@ -398,6 +398,7 @@ class OpticalPage(Page):
         self.table.editTriggers = qt.QAbstractItemView.NoEditTriggers
         self.table.setMinimumHeight(120)
         self.table.alternatingRowColors = True
+        self.table.contextMenuPolicy = qt.Qt.CustomContextMenu
         b.addWidget(self.table)
         row = qt.QHBoxLayout()
         self.rmse = qt.QLabel()
@@ -424,6 +425,7 @@ class OpticalPage(Page):
         self.link_check.connect("toggled(bool)", self.c.set_linked)
         self.place_button.connect("clicked()", self._on_place)
         self.remove_pair_button.connect("clicked()", self.remove_selected_pair)
+        self.table.connect("customContextMenuRequested(QPoint)", self._on_table_menu)
         self.clear_button.connect("clicked()", self._on_clear_points)
         self.reset_button.connect("clicked()", self._on_reset)
 
@@ -667,7 +669,7 @@ class OpticalPage(Page):
         waiting = self.view.waiting_for()
         if not self.place_button.checked:
             self.step_hint.text = _(
-                "Press L (or the button above), then click a spot on the MSI and the same spot "
+                "Press K (or the button above), then click a spot on the MSI and the same spot "
                 "on the optical image. Drag points to refine them."
             )
         elif waiting == "Yellow":
@@ -798,9 +800,31 @@ class OpticalPage(Page):
             self.save()
 
     def remove_selected_pair(self) -> None:
-        rows = sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True)
-        for r in rows:
+        self.remove_pairs({i.row() for i in self.table.selectedIndexes()})
+
+    def remove_pairs(self, rows) -> None:
+        """Remove the landmark pairs in table ``rows`` (the last first, so indices hold)."""
+        for r in sorted(rows, reverse=True):
             self.view.remove_pair(r)
+
+    def _on_table_menu(self, pos) -> None:
+        """Right-click on a landmark: remove it, or every selected one if it is among them."""
+        row = self.table.rowAt(pos.y())
+        if row < 0:
+            return
+        rows = {i.row() for i in self.table.selectedIndexes()}
+        if row not in rows:  # act on the clicked row, as file managers do
+            self.table.selectRow(row)
+            rows = {row}
+        menu = qt.QMenu(self.table)
+        text = (
+            _("Remove landmark {n}").format(n=row + 1)
+            if len(rows) == 1
+            else _("Remove {n} landmarks").format(n=len(rows))
+        )
+        remove = menu.addAction(icon("trash-2"), text)
+        remove.connect("triggered()", lambda: self.remove_pairs(rows))
+        menu.exec_(self.table.viewport().mapToGlobal(pos))
 
     def _on_clear_points(self) -> None:
         if slicer.util.confirmOkCancelDisplay(_("Remove every landmark point?")):

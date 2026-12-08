@@ -15,12 +15,15 @@ set(MODULE_PYTHON_SCRIPTS
   ImzDeskLib/modeling.py
   ImzDeskLib/processing.py
   ImzDeskLib/registration.py
+  ImzDeskLib/selection.py
+  ImzDeskLib/tissue.py
   ImzDeskLib/wand.py
   ImzDeskLib/workspace.py
   ImzDeskWidgets/__init__.py
   ImzDeskWidgets/browser.py
   ImzDeskWidgets/common.py
   ImzDeskWidgets/display.py
+  ImzDeskWidgets/effects.py
   ImzDeskWidgets/foundation.py
   ImzDeskWidgets/icons.py
   ImzDeskWidgets/inspector.py
@@ -36,6 +39,7 @@ set(MODULE_PYTHON_SCRIPTS
   ImzDeskWidgets/views.py
   ImzDeskWidgets/zoom.py
   ImzDeskEffects/MagicWand.py
+  ImzDeskEffects/Selection.py
   )
 
 set(MODULE_PYTHON_RESOURCES

@@ -83,6 +83,30 @@ def _intersection_widget(slice_widget):
     return dm.GetSliceIntersectionWidget() if dm is not None else None
 
 
+def _bind_drag(iw, press_event, state=None, start=None, end=None) -> None:
+    """Make a plain drag with ``press_event``'s button do ``state`` (``None``: nothing).
+
+    VTK appends translations and uses the first that matches, so the old one is
+    removed first."""
+    iw.SetEventTranslation(
+        iw.WidgetStateIdle, press_event, vtk.vtkEvent.NoModifier, iw.WidgetEventNone
+    )
+    if state is not None:
+        iw.SetEventTranslationClickAndDrag(
+            iw.WidgetStateIdle, press_event, vtk.vtkEvent.NoModifier, state, start, end
+        )
+
+
+def _bind_pan(iw, press_event) -> None:
+    _bind_drag(
+        iw,
+        press_event,
+        iw.WidgetStateTranslateSlice,
+        iw.WidgetEventTranslateSliceStart,
+        iw.WidgetEventTranslateSliceEnd,
+    )
+
+
 class ViewInteraction:
     """Configures the slice views and routes clicks and cursor moves.
 
@@ -104,6 +128,7 @@ class ViewInteraction:
         self._observers: list[tuple[object, int]] = []
         self._filters: list[tuple[object, object]] = []
         self._press: dict[str, tuple[int, int, float]] = {}
+        self._right_press: dict[str, tuple[int, int]] = {}
         self._crosshair = None
         self._crosshair_tag = None
         self._link_tags: list[tuple[object, int]] = []
@@ -144,14 +169,8 @@ class ViewInteraction:
         node.SetRulerColor(slicer.vtkMRMLAbstractViewNode.RulerColorWhite)
         iw = _intersection_widget(widget)
         if iw is not None:
-            iw.SetEventTranslationClickAndDrag(
-                iw.WidgetStateIdle,
-                vtk.vtkCommand.LeftButtonPressEvent,
-                vtk.vtkEvent.NoModifier,
-                iw.WidgetStateTranslateSlice,
-                iw.WidgetEventTranslateSliceStart,
-                iw.WidgetEventTranslateSliceEnd,
-            )
+            _bind_pan(iw, vtk.vtkCommand.LeftButtonPressEvent)
+            _bind_pan(iw, vtk.vtkCommand.RightButtonPressEvent)  # whatever the tool
         filt = _ViewFilter(view, name, self)
         view.installEventFilter(filt)
         self._filters.append((view, filt))
@@ -159,6 +178,8 @@ class ViewInteraction:
         for event in (
             vtk.vtkCommand.LeftButtonPressEvent,
             vtk.vtkCommand.LeftButtonReleaseEvent,
+            vtk.vtkCommand.RightButtonPressEvent,
+            vtk.vtkCommand.RightButtonReleaseEvent,
         ):
             tag = inter.AddObserver(
                 event, lambda caller, ev, name=name: self._on_mouse(name, caller, ev), 1.0
@@ -197,11 +218,13 @@ class ViewInteraction:
                 widget.sliceController().setVisible(True)
                 iw = _intersection_widget(widget)
                 if iw is not None:
-                    iw.SetEventTranslation(
-                        iw.WidgetStateIdle,
-                        vtk.vtkCommand.LeftButtonPressEvent,
-                        vtk.vtkEvent.NoModifier,
-                        iw.WidgetEventNone,
+                    _bind_drag(iw, vtk.vtkCommand.LeftButtonPressEvent)
+                    _bind_drag(  # Slicer's own right-drag: zoom
+                        iw,
+                        vtk.vtkCommand.RightButtonPressEvent,
+                        iw.WidgetStateZoomSlice,
+                        iw.WidgetEventZoomSliceStart,
+                        iw.WidgetEventZoomSliceEnd,
                     )
                 node = widget.mrmlSliceNode()
                 node.SetOrientationMarkerType(
@@ -224,7 +247,8 @@ class ViewInteraction:
         self._crosshair = self._crosshair_tag = None
 
     def set_pan(self, on: bool) -> None:
-        """Left-drag pans (``True``) or is left to the active effect, e.g. painting."""
+        """Left-drag pans (``True``) or is left to the active effect, e.g. painting.
+        Right-drag always pans."""
         lm = slicer.app.layoutManager()
         for name in self._configured:
             widget = lm.sliceWidget(name) if lm is not None else None
@@ -232,25 +256,21 @@ class ViewInteraction:
             if iw is None:
                 continue
             if on:
-                iw.SetEventTranslationClickAndDrag(
-                    iw.WidgetStateIdle,
-                    vtk.vtkCommand.LeftButtonPressEvent,
-                    vtk.vtkEvent.NoModifier,
-                    iw.WidgetStateTranslateSlice,
-                    iw.WidgetEventTranslateSliceStart,
-                    iw.WidgetEventTranslateSliceEnd,
-                )
+                _bind_pan(iw, vtk.vtkCommand.LeftButtonPressEvent)
             else:
-                iw.SetEventTranslation(
-                    iw.WidgetStateIdle,
-                    vtk.vtkCommand.LeftButtonPressEvent,
-                    vtk.vtkEvent.NoModifier,
-                    iw.WidgetEventNone,
-                )
+                _bind_drag(iw, vtk.vtkCommand.LeftButtonPressEvent)
 
     # -- clicks ------------------------------------------------------------------------------
     def _on_mouse(self, name: str, inter, event: str) -> None:
         x, y = inter.GetEventPosition()
+        if event == "RightButtonPressEvent":
+            self._right_press[name] = (x, y)
+            return
+        if event == "RightButtonReleaseEvent":
+            press = self._right_press.pop(name, None)
+            if press is not None and max(abs(x - press[0]), abs(y - press[1])) > CLICK_SLOP:
+                self.user_moved(name)  # panned
+            return
         if event == "LeftButtonPressEvent":
             self._press[name] = (x, y, time.monotonic())
             return

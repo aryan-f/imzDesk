@@ -2,8 +2,8 @@
 
 Click a pixel to add every similar pixel to the selected segment. Similarity is
 the cosine similarity of spectra binned into 1-Da bins (spectral mode) or the
-difference of the displayed values (display mode). The editor's masking
-settings (overwrite, editable area) and the image's crop are respected.
+difference of the displayed values (display mode). The image's crop is
+respected, and locked classes keep their pixels.
 """
 
 from __future__ import annotations
@@ -14,26 +14,13 @@ import os
 import numpy as np
 import qt
 import vtk
+from ImzDeskWidgets.effects import apply_mask, imzdesk_logic
 from SegmentEditorEffects import AbstractScriptedSegmentEditorEffect
 from slicer.i18n import tr as _
-from vtk.util.numpy_support import vtk_to_numpy
-
-import slicer
 
 log = logging.getLogger(__name__)
 
 EFFECT_NAME = "Magic wand"
-
-
-def imzdesk_logic():
-    """The logic of the imzDesk module panel, or ``None``."""
-    try:
-        widget = slicer.modules.imzdesk.widgetRepresentation()
-    except AttributeError:
-        return None
-    if widget is None:
-        return None
-    return getattr(widget.self(), "logic", None)
 
 
 class MagicWandEffect(AbstractScriptedSegmentEditorEffect):
@@ -199,31 +186,4 @@ class MagicWandEffect(AbstractScriptedSegmentEditorEffect):
 
     def apply(self, source, mask: np.ndarray, remove: bool = False) -> None:
         """Add (or remove) ``mask`` to the selected segment, honouring the editor's masking."""
-        modifier = slicer.vtkOrientedImageData()
-        modifier.SetExtent(source.GetExtent())
-        m = vtk.vtkMatrix4x4()
-        source.GetImageToWorldMatrix(m)
-        modifier.SetImageToWorldMatrix(m)
-        modifier.AllocateScalars(vtk.VTK_UNSIGNED_CHAR, 1)
-        dims = modifier.GetDimensions()
-        arr = vtk_to_numpy(modifier.GetPointData().GetScalars()).reshape(dims[2], dims[1], dims[0])
-        arr[:] = 0
-        arr[0][mask] = 1
-        modifier.Modified()
-        self.scriptedEffect.saveStateForUndo()
-        mode = (
-            slicer.qSlicerSegmentEditorAbstractEffect.ModificationModeRemove
-            if remove
-            else slicer.qSlicerSegmentEditorAbstractEffect.ModificationModeAdd
-        )
-        node = self.scriptedEffect.parameterSetNode()
-        mask_mode = node.GetMaskMode() if node is not None else None
-        if remove and node is not None:
-            # removing only touches the selected class, so the editable area (which
-            # protects other classes' pixels when not overwriting) must not block it
-            node.SetMaskMode(slicer.vtkMRMLSegmentationNode.EditAllowedEverywhere)
-        try:
-            self.scriptedEffect.modifySelectedSegmentByLabelmap(modifier, mode)
-        finally:
-            if remove and node is not None:
-                node.SetMaskMode(mask_mode)
+        apply_mask(self.scriptedEffect, source, mask, remove)

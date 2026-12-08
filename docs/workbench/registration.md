@@ -49,7 +49,7 @@ The status bar shows the optical pixel under the cursor.
 
 1. Choose the transform: **rigid** (rotation and translation), **similarity**
    (plus uniform scale) or **affine**.
-2. Pick the *Landmarks* tool (**L**); the views switch to *Split*. Click a
+2. Pick the *Landmarks* tool (**K**); the views switch to *Split*. Click a
    recognisable spot on the MSI, then the same spot on the optical image (or
    the other way round). The hint on the page says which view needs the next
    click; clicking the same view again moves the point instead. Drag points to
@@ -65,7 +65,8 @@ The status bar shows the optical pixel under the cursor.
    landmarks.
 
 At least two pairs are needed for rigid and similarity transforms, three for
-affine. Remove a bad pair by selecting its row and pressing **Delete** (or the
-**−** button).
+affine. Remove a bad pair by right-clicking its row and choosing **Remove
+landmark**, or by selecting it and pressing **Delete** (or the **−** button).
+Select several rows to remove them together.
 
 Automatic registration is planned.

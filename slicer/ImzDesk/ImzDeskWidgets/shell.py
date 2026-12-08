@@ -36,16 +36,61 @@ TOOLS = [
         "C",
         _("Drag the box to the region to keep; Enter applies, Esc cancels"),
     ),
+    ("marquee", _("Marquee"), "square-dashed", "M", ""),
+    ("lasso", _("Lasso"), "lasso", "L", ""),
+    ("wand", _("Magic wand"), "wand-sparkles", "W", _("Select similar pixels with one click")),
     ("brush", _("Brush"), "brush", "B", _("Paint the selected class")),
     ("eraser", _("Eraser"), "eraser", "E", _("Clear labels")),
-    ("wand", _("Magic wand"), "wand-sparkles", "W", _("Select similar pixels with one click")),
-    ("landmark", _("Landmarks"), "map-pin", "L", _("Place registration landmark pairs")),
+    ("landmark", _("Landmarks"), "map-pin", "K", _("Place registration landmark pairs")),
 ]
+# tools with several variants, picked from a menu on their button (press and hold, or
+# right-click), as in Photoshop; Shift and the tool's key cycles through them
+TOOL_VARIANTS = {
+    "marquee": [
+        (
+            "rectangle",
+            _("Rectangular marquee"),
+            "square-dashed",
+            _("Drag across pixels to label a rectangle; Ctrl keeps it square"),
+        ),
+        (
+            "ellipse",
+            _("Elliptical marquee"),
+            "circle-dashed",
+            _("Drag across pixels to label an ellipse; Ctrl keeps it round"),
+        ),
+    ],
+    "lasso": [
+        ("freehand", _("Lasso"), "lasso", _("Drag around the pixels to label")),
+        (
+            "polygon",
+            _("Polygonal lasso"),
+            "pentagon",
+            _("Click the corners; double-click or Enter closes the outline"),
+        ),
+        (
+            "magnetic",
+            _("Magnetic lasso"),
+            "magnet",
+            _("Click an edge and follow it; the outline snaps to the image's edges"),
+        ),
+    ],
+}
 LAYOUTS = [
     ("msi", _("MSI"), "square", _("The MSI alone")),
     ("split", _("Split"), "columns-2", _("The MSI and the optical image side by side")),
     ("overlay", _("Overlay"), "layers-2", _("The optical image over the MSI")),
 ]
+
+
+SIDEBAR_KEYS = {"left": "ImageListVisible", "right": "SidePanelVisible"}
+
+
+def _setting_bool(key: str, default: bool) -> bool:
+    from .common import setting
+
+    value = setting(key, None)
+    return default if value is None else str(value).lower() in ("true", "1")
 
 
 class MainToolBar(qt.QToolBar):
@@ -61,6 +106,12 @@ class MainToolBar(qt.QToolBar):
         self.toolButtonStyle = qt.Qt.ToolButtonIconOnly
         self.image_actions: list[qt.QAction] = []
 
+        self.left_action = self._action(
+            "panel-left", _("Image list (Ctrl+B)"), lambda: self.c.shell.toggle_sidebar("left")
+        )
+        self.left_action.checkable = True
+        self.left_action.setShortcut(qt.QKeySequence("Ctrl+B"))
+        self.left_action.shortcutContext = qt.Qt.WindowShortcut
         brand = qt.QLabel("imzDesk")
         brand.objectName = "Brand"
         self.addWidget(brand)
@@ -125,10 +176,14 @@ class MainToolBar(qt.QToolBar):
 
         self.tool_group = qt.QActionGroup(self)
         self.tool_actions = {}
+        self.variant_buttons = {}
         for key, label, icon_name, keyseq, tip in TOOLS:
-            a = self._action(
-                icon_name, f"{label} ({keyseq}) — {tip}", lambda key=key: self.c.set_tool(key)
-            )
+            if key in TOOL_VARIANTS:
+                a = self._variant_tool(key, keyseq)
+            else:
+                a = self._action(
+                    icon_name, f"{label} ({keyseq}) — {tip}", lambda key=key: self.c.set_tool(key)
+                )
             a.checkable = True
             a.setShortcut(qt.QKeySequence(keyseq))
             a.shortcutContext = qt.Qt.WindowShortcut
@@ -158,6 +213,15 @@ class MainToolBar(qt.QToolBar):
         self.menu = qt.QMenu(self.menu_button)
         self.menu_button.setMenu(self.menu)
         self.addWidget(self.menu_button)
+        self.right_action = self._action(
+            "panel-right",
+            _("Side panel (Ctrl+Alt+B)"),
+            lambda: self.c.shell.toggle_sidebar("right"),
+        )
+        self.right_action.checkable = True
+        self.right_action.setShortcut(qt.QKeySequence("Ctrl+Alt+B"))
+        self.right_action.shortcutContext = qt.Qt.WindowShortcut
+        self.image_actions.remove(self.right_action)  # the side panel is there in Modeling too
         self._build_menu()
         self.opacity.connect("valueChanged(int)", lambda v: self.c.set_overlay_opacity(v / 100))
 
@@ -169,6 +233,47 @@ class MainToolBar(qt.QToolBar):
         self.addAction(a)
         self.image_actions.append(a)
         return a
+
+    def _variant_tool(self, key: str, keyseq: str) -> qt.QAction:
+        """A tool button showing the chosen variant, with a menu of all of them."""
+        a = qt.QAction(self)
+        a.connect("triggered()", lambda: self.c.set_tool(key))
+        button = qt.QToolButton()
+        button.setDefaultAction(a)
+        button.popupMode = qt.QToolButton.DelayedPopup
+        button.iconSize = self.iconSize
+        menu = qt.QMenu(button)
+        group = qt.QActionGroup(menu)
+        items = {}
+        for variant, label, icon_name, _tip in TOOL_VARIANTS[key]:
+            item = menu.addAction(icon(icon_name), label)
+            item.checkable = True
+            group.addAction(item)
+            item.connect(
+                "triggered()", lambda variant=variant: self.c.set_tool_variant(key, variant)
+            )
+            items[variant] = item
+        button.setMenu(menu)
+        button.contextMenuPolicy = qt.Qt.CustomContextMenu
+        button.connect("customContextMenuRequested(QPoint)", lambda _pos: button.showMenu())
+        self.image_actions.append(self.addWidget(button))
+        self.variant_buttons[key] = (button, a, items, keyseq)
+        self.show_variant(key, TOOL_VARIANTS[key][0][0])
+        return a
+
+    def show_variant(self, key: str, variant: str) -> None:
+        """Show ``variant`` on the button of tool ``key``."""
+        _button, a, items, keyseq = self.variant_buttons[key]
+        for v, label, icon_name, tip in TOOL_VARIANTS[key]:
+            if v == variant:
+                a.setIcon(icon(icon_name, active=ACCENT))
+                a.text = label
+                a.toolTip = _(
+                    "{label} ({key}) — {tip}. Hold or right-click for the other shapes; "
+                    "Shift+{key} switches between them."
+                ).format(label=label, key=keyseq, tip=tip)
+        for v, item in items.items():
+            item.checked = v == variant
 
     def _build_menu(self) -> None:
         m = self.menu
@@ -238,6 +343,8 @@ class MainToolBar(qt.QToolBar):
         for key, a in self.tool_actions.items():
             a.enabled = has_image and (key != "landmark" or has_optical)
             a.checked = key == c.tool
+        for key in self.variant_buttons:
+            self.show_variant(key, c.tool_variants[key])
         self.spectrum_action.enabled = has_image
         self.spectrum_action.blockSignals(True)
         self.spectrum_action.checked = c.spectrum_visible
@@ -311,6 +418,9 @@ class Shell:
         self.shortcuts: list[qt.QShortcut] = []
         self._muted: list[tuple[qt.QAction, qt.QKeySequence]] = []
         self._saved = None
+        # sidebars the user has shown (remembered between sessions) and their widths
+        self.sidebars = {side: _setting_bool(SIDEBAR_KEYS[side], True) for side in SIDEBAR_KEYS}
+        self.widths = {"left": 270, "right": 370}
 
     @staticmethod
     def main_window():
@@ -369,6 +479,7 @@ class Shell:
         self.cursor_label.show()
         self._install_shortcuts(mw)
         self.active = True
+        self.apply_sidebars()
 
     def exit(self) -> None:
         mw = self.main_window()
@@ -400,6 +511,44 @@ class Shell:
         slicer.util.setDataProbeVisible(True)
         self.active = False
 
+    def sidebar(self, side: str):
+        """The dock of the ``"left"`` (image list) or ``"right"`` (side panel) sidebar."""
+        if side == "left":
+            return self.dock
+        mw = self.main_window()
+        return mw.findChild("QDockWidget", "PanelDockWidget") if mw is not None else None
+
+    def toggle_sidebar(self, side: str) -> None:
+        """Show or hide a sidebar, remembering the choice."""
+        from .common import set_setting
+
+        self.sidebars[side] = not self.sidebars[side]
+        set_setting(SIDEBAR_KEYS[side], "true" if self.sidebars[side] else "false")
+        self.apply_sidebars()
+
+    def apply_sidebars(self) -> None:
+        """Show the sidebars the user wants (the image list only in the Images workspace),
+        at the widths they had."""
+        mw = self.main_window()
+        if mw is None or not self.active:
+            return
+        for side in ("left", "right"):
+            dock = self.sidebar(side)
+            if dock is None:
+                continue
+            show = self.sidebars[side] and (side == "right" or self.c.mode == "images")
+            if dock.visible and not show:
+                self.widths[side] = dock.width
+            was = dock.visible
+            dock.visible = show
+            if show and not was:
+                mw.resizeDocks([dock], [self.widths[side]], qt.Qt.Horizontal)
+        for side in ("left", "right"):
+            action = getattr(self.toolbar, f"{side}_action")
+            action.blockSignals(True)
+            action.checked = self.sidebars[side]
+            action.blockSignals(False)
+
     def _install_shortcuts(self, mw) -> None:
         c = self.c
         keys = [
@@ -415,12 +564,13 @@ class Shell:
             ("Ctrl+Y", c.redo),
             ("[", lambda: c.labels_page.change_brush(-1)),
             ("]", lambda: c.labels_page.change_brush(1)),
-            ("O", c.labels_page.toggle_overwrite),
             ("Alt+Up", lambda: c.labels_page.move_class(-1)),
             ("Alt+Down", lambda: c.labels_page.move_class(1)),
             ("Delete", c.delete_selection),
             ("Ctrl+O", c.choose_workspace),
             ("Ctrl+S", c.flush_saves),
+            ("Shift+M", lambda: c.cycle_tool_variant("marquee")),
+            ("Shift+L", lambda: c.cycle_tool_variant("lasso")),
             ("Ctrl+1", lambda: c.set_mode("images")),
             ("Ctrl+2", lambda: c.set_mode("modeling")),
         ]

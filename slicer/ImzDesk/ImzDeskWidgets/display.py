@@ -1,5 +1,5 @@
-"""Inspector page "Display": image facts, rendering (TIC, ion image, false RGB),
-spectrum and crop."""
+"""Inspector page "Display": image facts, rendering (aggregative, selective,
+false RGB), spectrum and crop."""
 
 from __future__ import annotations
 
@@ -13,6 +13,12 @@ from .rgb import RgbPanel
 from .style import Segmented, button, colormap_icon, flat_button, form, hint, muted, section
 
 COLORMAPS = ["Inferno", "Viridis", "Magma", "Plasma", "Cividis", "Grey", "Iron", "Rainbow"]
+
+# rendering modes and their methods; the first method of each is the default
+SCALAR_METHODS = {
+    "aggregate": [("tic", _("TIC (total ion current)"), _("The sum of every intensity"))],
+    "select": [("ion", _("Ion image"), _("The intensities within m/z ± a tolerance"))],
+}
 
 
 class DisplayPage(Page):
@@ -62,15 +68,28 @@ class DisplayPage(Page):
         b.addWidget(section(_("Rendering")))
         self.mode = Segmented(
             [
-                ("tic", _("TIC"), None, _("Total ion current")),
-                ("ion", _("Ion"), None, _("Ion image of one m/z")),
-                ("rgb", _("False RGB"), None, _("Spectra reduced to three colour channels")),
+                (
+                    "aggregate",
+                    _("Aggregative"),
+                    None,
+                    _("One value per pixel, summarising its whole spectrum"),
+                ),
+                (
+                    "select",
+                    _("Selective"),
+                    None,
+                    _("One value per pixel, from a chosen part of its spectrum"),
+                ),
+                ("rgb", _("False RGB"), None, _("Spectra reduced to colours")),
             ],
             self.c.set_display,
         )
-        self.mode.set_value("tic")
+        self.mode.set_value("aggregate")
         b.addWidget(self.mode)
         fl = form()
+        self.method_combo = qt.QComboBox()
+        self.method_label = qt.QLabel(_("Method"))
+        fl.addRow(self.method_label, self.method_combo)
         self.cmap_combo = qt.QComboBox()
         self.cmap_combo.iconSize = qt.QSize(48, 10)
         for name in COLORMAPS:
@@ -87,7 +106,9 @@ class DisplayPage(Page):
         )
         self.contrast_label = qt.QLabel(_("Contrast"))
         fl.addRow(self.contrast_label, self.contrast)
-        b.addLayout(fl)
+        self.scalar_box = qt.QWidget()  # hidden as a whole: hidden form rows leave gaps
+        self.scalar_box.setLayout(fl)
+        b.addWidget(self.scalar_box)
 
         self.ion_box = qt.QWidget()
         il = form()
@@ -156,7 +177,8 @@ class DisplayPage(Page):
         self._contrast_timer.setSingleShot(True)
         self._contrast_timer.setInterval(120)
         self._contrast_timer.connect("timeout()", self._apply_contrast)
-        self.set_mode("tic")
+        self.method_combo.connect("activated(int)", self._on_method)
+        self.set_mode("aggregate")
 
     def fill_colormaps(self) -> None:
         """Draw the colormap gradients (needs the scene's colour nodes)."""
@@ -169,11 +191,24 @@ class DisplayPage(Page):
     def set_mode(self, mode: str) -> None:
         """Show the controls of display ``mode`` (without changing the view)."""
         self.mode.set_value(mode)
-        scalar = mode in ("tic", "ion")
-        for w in (self.cmap_combo, self.cmap_label, self.contrast, self.contrast_label):
-            w.visible = scalar
-        self.ion_box.visible = mode == "ion"
+        scalar = mode in SCALAR_METHODS
+        if scalar and self.method_combo.property("mode") != mode:
+            self.method_combo.clear()
+            for key, label, tooltip in SCALAR_METHODS[mode]:
+                self.method_combo.addItem(label, key)
+                self.method_combo.setItemData(
+                    self.method_combo.count - 1, tooltip, qt.Qt.ToolTipRole
+                )
+            self.method_combo.setProperty("mode", mode)
+        self.scalar_box.visible = scalar
+        self.ion_box.visible = self.method() == "ion"
         self.rgb_box.visible = mode == "rgb"
+
+    def method(self) -> str | None:
+        """Method of the aggregative or selective mode shown (e.g. ``"tic"``), else ``None``."""
+        if self.mode.value not in SCALAR_METHODS:
+            return None
+        return self.method_combo.currentData
 
     def set_colormap(self, name: str) -> None:
         idx = self.cmap_combo.findData(name)
@@ -238,8 +273,11 @@ class DisplayPage(Page):
     # -- events ------------------------------------------------------------------------------
     def _on_ion_changed(self, value: float) -> None:
         # only re-render while the ion image is shown; editing never switches the display
-        if self.mode.value == "ion":
+        if self.method() == "ion":
             self.c.show_ion()
+
+    def _on_method(self, index: int) -> None:
+        self.c.set_display(self.mode.value)
 
     def _on_cmap(self, index: int) -> None:
         self.c.set_colormap(self.cmap_combo.itemData(index))

@@ -10,8 +10,9 @@ from pathlib import Path, PurePosixPath
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from imzdesk import LabelClass
-from imzdesk.sidecar import SIDECAR_DIR, load_yaml, save_yaml
+from imzdesk import BACKGROUND, UNLABELED, LabelClass
+from imzdesk.sidecar import SIDECAR_DIR, LabelSet, load_yaml, save_yaml
+from imzdesk.sidecar.models import drop_background_conflicts
 
 log = logging.getLogger(__name__)
 
@@ -20,23 +21,44 @@ OPTICAL_SUFFIXES = (
     ".ndpi", ".svs", ".mrxs", ".scn", ".vms", ".bif", ".svslide",
 )  # fmt: skip
 
-DEFAULT_CLASSES = [
-    LabelClass(id=1, name="Background", color="#999999"),
-    LabelClass(id=2, name="Positive", color="#D62728"),
-    LabelClass(id=3, name="Negative", color="#2CA02C"),
-]
+DEFAULT_CLASSES = [LabelClass.background()]
+
+
+def _rename_duplicates(items):
+    """Give classes that repeat an earlier class's name (older files) their id as a suffix."""
+    if not isinstance(items, list):
+        return items
+    seen, out = set(), []
+    for item in items:
+        if isinstance(item, dict) and "name" in item:
+            key = str(item["name"]).strip().casefold()
+            if key in seen:
+                item = {**item, "name": f"{item['name']} ({item.get('id')})"}
+                log.warning("renamed a repeated class name to %r", item["name"])
+            seen.add(str(item["name"]).strip().casefold())
+        out.append(item)
+    return out
 
 
 class WorkspaceSettings(BaseModel):
     """Settings shared by every image in a workspace (``.imzDesk/workspace.yaml``).
 
-    Unknown keys written by other versions are kept when the file is saved again.
+    The workspace owns the classes: their ids are the values in every image's
+    label raster. *Background* (id ``0``) always comes first. Unknown keys
+    written by other versions are kept when the file is saved again.
     """
 
     model_config = ConfigDict(extra="allow", validate_assignment=True)
 
-    classes: list[LabelClass] = Field(default_factory=lambda: list(DEFAULT_CLASSES))
+    classes: list[LabelClass] = Field(
+        default_factory=lambda: list(DEFAULT_CLASSES), validate_default=True
+    )
     metadata_fields: list[str] = Field(default_factory=list)
+
+    @field_validator("classes", mode="before")
+    @classmethod
+    def _legacy(cls, v):
+        return _rename_duplicates(drop_background_conflicts(v))
 
     @field_validator("classes")
     @classmethod
@@ -44,12 +66,20 @@ class WorkspaceSettings(BaseModel):
         ids = [c.id for c in v]
         if len(ids) != len(set(ids)):
             raise ValueError("class ids must be unique")
-        return v
+        names = [c.name.strip().casefold() for c in v]
+        if len(names) != len(set(names)):
+            raise ValueError("class names must be unique")
+        background = next((c for c in v if c.id == BACKGROUND), LabelClass.background())
+        return [background, *(c for c in v if c.id != BACKGROUND)]
+
+    def class_by_id(self, cid: int) -> LabelClass | None:
+        """The workspace's class with id ``cid``, or ``None``."""
+        return next((c for c in self.classes if c.id == cid), None)
 
     def next_class_id(self, taken: set[int] = frozenset()) -> int:
         """Return a class id that is neither in the workspace nor in ``taken``."""
         used = {c.id for c in self.classes} | set(taken)
-        for i in range(1, 256):
+        for i in range(BACKGROUND + 1, UNLABELED):
             if i not in used:
                 return i
         raise ValueError("no class ids left")
@@ -158,6 +188,31 @@ class Workspace:
                 entries.append(ImageEntry(rel, dirpath / fn, dirpath / ibd))
         return sorted(entries, key=lambda e: e.id.lower())
 
+    def update_image_classes(self, classes: list[LabelClass], skip: Path | None = None) -> int:
+        """Write new names or colours of ``classes`` into every image's label file that
+        lists them (except ``skip``'s), so files read without the workbench agree.
+
+        Returns the number of files rewritten.
+        """
+        by_id = {c.id: c for c in classes}
+        n = 0
+        for entry in self.scan():
+            if skip is not None and entry.path == skip:
+                continue
+            path = entry.path.parent / SIDECAR_DIR / f"{entry.path.stem}.labels.yaml"
+            if not path.exists():
+                continue
+            try:
+                current = load_yaml(LabelSet, path).classes
+            except Exception as exc:  # an unreadable file is left alone
+                log.warning("not updating %s: %s", path, exc)
+                continue
+            updated = [by_id.get(c.id, c) for c in current]
+            if updated != current:
+                save_yaml(LabelSet(classes=updated), path)
+                n += 1
+        return n
+
 
 def _walk(root: Path) -> Iterator[tuple[Path, list[str]]]:
     seen: set[tuple[int, int]] = set()
@@ -195,29 +250,37 @@ def _walk(root: Path) -> Iterator[tuple[Path, list[str]]]:
 def merge_classes(
     image_classes: list[LabelClass], workspace_classes: list[LabelClass], used_ids: set[int]
 ) -> list[LabelClass]:
-    """Classes to show for one image, in the workspace's order.
+    """Classes to show for one image: the workspace's, in its order.
 
-    The image's own definitions (name, colour) win, since they describe its
-    label file. Workspace classes come in the workspace's order, then classes
-    only the image knows, then placeholders for ids used in the raster but
-    known to neither.
+    The workspace defines what each id means, so its names and colours win.
+    Classes only the image's label file knows come next (e.g. an image moved
+    in from another workspace), then placeholders for ids used in the raster
+    but known to neither. *Background* is always first.
     """
-    mine = {c.id: c for c in image_classes}
-    out = [mine.get(c.id, c) for c in workspace_classes]
+    out = list(workspace_classes)
     have = {c.id for c in out}
+    names = {c.name.strip().casefold() for c in out}
     for c in image_classes:
         if c.id not in have:
-            out.append(c)
+            # an image-only class whose name the workspace already uses for another id
+            name = c.name if c.name.strip().casefold() not in names else f"{c.name} ({c.id})"
+            out.append(c.model_copy(update={"name": name}))
             have.add(c.id)
-    for i in sorted(set(used_ids) - have - {0}):
+            names.add(name.strip().casefold())
+    for i in sorted(set(used_ids) - have - {UNLABELED}):
         out.append(LabelClass(id=i, name=f"Class {i}"))
-    return out
+    if BACKGROUND not in {c.id for c in out}:
+        out.insert(0, LabelClass.background())
+    background = next(c for c in out if c.id == BACKGROUND)
+    return [background, *(c for c in out if c.id != BACKGROUND)]
 
 
 def reorder_classes(classes: list[LabelClass], order: list[int]) -> list[LabelClass]:
     """``classes`` with the ids in ``order`` first, in that order; the rest follow
-    in their current order. Ids in ``order`` that are not in ``classes`` are skipped."""
+    in their current order. Ids in ``order`` that are not in ``classes`` are skipped.
+    *Background* stays first."""
     by_id = {c.id: c for c in classes}
     first = [by_id[i] for i in dict.fromkeys(order) if i in by_id]
     taken = {c.id for c in first}
-    return first + [c for c in classes if c.id not in taken]
+    out = first + [c for c in classes if c.id not in taken]
+    return sorted(out, key=lambda c: c.id != BACKGROUND)

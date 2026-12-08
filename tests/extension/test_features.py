@@ -71,6 +71,45 @@ def test_false_rgb_respects_crop(two):
     assert len(list(cache.directory.glob("rgb-*"))) == 2
 
 
+def test_false_rgb_reuses_the_reduction(two, monkeypatch):
+    import ImzDeskLib.features as features
+
+    img, cache = two
+    calls = []
+    real = features.reduce
+    monkeypatch.setattr(features, "reduce", lambda *a, **k: calls.append(1) or real(*a, **k))
+    base = RgbParams(method="tsne", perplexity=5)
+    rgb = false_rgb(img, cache, base)
+    assert len(calls) == 1
+    # only the colouring changes: the reduction comes from the cache
+    clusters = false_rgb(
+        img, cache, base.model_copy(update={"clustering": "kmeans", "n_clusters": 2})
+    )
+    clipped = false_rgb(img, cache, base.model_copy(update={"clip": (5.0, 95.0)}))
+    umap_only = false_rgb(img, cache, base.model_copy(update={"n_neighbors": 5}))  # not t-SNE's
+    assert len(calls) == 1
+    assert not np.array_equal(clusters, rgb) and not np.array_equal(clipped, rgb)
+    np.testing.assert_array_equal(umap_only, rgb)
+    assert len(list(cache.directory.glob("reduced-*"))) == 1
+    # a new reduction: its own entry
+    false_rgb(img, cache, base.model_copy(update={"perplexity": 3}))
+    false_rgb(img, cache, base.model_copy(update={"normalization": "max"}))
+    assert len(calls) == 3 and len(list(cache.directory.glob("reduced-*"))) == 3
+    # settings that cannot change the result share the entries
+    rgbs = len(list(cache.directory.glob("rgb-*")))
+    edges = img.bin_edges(1.0)
+    same = [
+        base.model_copy(update={"n_sample": 10**6}),  # fewer pixels than either: all fitted
+        base.model_copy(update={"min_cluster_size": 7}),  # HDBSCAN's setting, unused
+        base.model_copy(update={"mz_range": (float(edges[0]), float(edges[-1]))}),  # same bins
+    ]
+    for p in same:
+        np.testing.assert_array_equal(false_rgb(img, cache, p), rgb)
+    img.save_crop((0, 0, *img.shape))  # the whole image
+    np.testing.assert_array_equal(false_rgb(img, cache, base), rgb)
+    assert len(calls) == 3 and len(list(cache.directory.glob("rgb-*"))) == rgbs
+
+
 def test_landmark_fits():
     rng = np.random.default_rng(1)
     src = rng.uniform(0, 100, (6, 2))

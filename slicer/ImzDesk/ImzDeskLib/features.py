@@ -12,7 +12,7 @@ from imzdesk import Image
 from imzdesk.sidecar import atomic_write
 
 from .cache import ImageCache
-from .processing import RgbParams, normalize_rows, reduce_to_rgb
+from .processing import RgbParams, colorize, normalize_rows, reduce, sample_rows
 
 log = logging.getLogger(__name__)
 
@@ -22,8 +22,17 @@ def _digest(obj: object) -> str:
 
 
 def _crop_key(image: Image) -> list[int] | None:
+    """The cropped box, ``None`` when it is the whole image."""
     c = image.crop
-    return None if c is None else [c.y0, c.x0, c.y1, c.x1]
+    if c is None:
+        return None
+    h, w = image.shape
+    box = [c.y0, c.x0, min(c.y1, h), min(c.x1, w)]
+    return None if box == [0, 0, h, w] else box
+
+
+def _edges_key(edges: np.ndarray) -> list:
+    return [float(edges[0]), float(edges[-1]), int(edges.size)]
 
 
 def binned(
@@ -41,7 +50,7 @@ def binned(
         Read-only.
     """
     edges = image.bin_edges(width, mz_range)
-    name = f"binned-{_digest([float(edges[0]), float(edges[-1]), int(edges.size)])}"
+    name = f"binned-{_digest(_edges_key(edges))}"
     path = cache.path(name, "npy")
     if path.exists():
         try:
@@ -84,6 +93,11 @@ def false_rgb(
 ) -> np.ndarray:
     """False-RGB rendering of an image, cached per parameter set and crop.
 
+    The reduction (the slow part with t-SNE and UMAP) is cached on its own, so
+    changing only the colouring (clustering, clip) reuses it. Keys hold only
+    what changes a result: the features (bin edges, normalisation, or the
+    model), the settings of the chosen method and clustering, and the crop.
+
     Only pixels inside the crop are embedded (and set the colour scaling);
     everything else is black. With ``params.features`` naming a foundation
     model, its embeddings (computed and cached on first use, see
@@ -100,38 +114,56 @@ def false_rgb(
         if progress is not None:
             progress(min(1.0, f))
 
-    dump = params.model_dump(mode="json")
     if params.features == "bins":
-        del dump["features"]  # keeps keys of renderings made before embeddings existed
+        features = {
+            "bins": _edges_key(image.bin_edges(params.bin_width, params.mz_range)),
+            "normalization": params.normalization,
+            "log": params.log,
+        }
     else:
         from .foundation import MODELS, cache_name
 
-        for k in ("bin_width", "mz_range", "normalization", "log"):
-            del dump[k]
-        dump["features"] = cache_name(MODELS[params.features])
-    key = _digest({"params": dump, "crop": _crop_key(image)})
+        features = {"model": cache_name(MODELS[params.features])}
+    idx = image.select(image.crop_mask).indices
+    reduced_key = _digest(
+        {
+            "features": features,
+            "reduction": params.reduction_dump(len(idx)),
+            "crop": _crop_key(image),
+        }
+    )
+    key = _digest({"reduced": reduced_key, "colour": params.colour_dump()})
 
     def compute() -> np.ndarray:
-        idx = image.select(image.crop_mask).indices
-        if params.features == "bins":
-            X = binned(image, cache, params.bin_width, params.mz_range, lambda f: report(0.5 * f))
-            rows = normalize_rows(X[idx], params.normalization, log=params.log)
-        else:
-            from .foundation import embeddings
+        def reduced() -> np.ndarray:
+            if params.features == "bins":
+                X = binned(
+                    image, cache, params.bin_width, params.mz_range, lambda f: report(0.5 * f)
+                )
+                rows = normalize_rows(X[idx], params.normalization, log=params.log)
+            else:
+                from .foundation import embeddings
 
-            X = embeddings(
-                image, cache, params.features, encoder, lambda f: report(0.5 * f), token, status
+                X = embeddings(
+                    image, cache, params.features, encoder, lambda f: report(0.5 * f), token, status
+                )
+                rows = np.asarray(X[idx], dtype=np.float32)
+            report(0.55)
+            emb, _sample = reduce(
+                rows,
+                params.method,
+                params.n_components,
+                progress=lambda f: report(0.55 + 0.4 * f),
+                **params.reduce_kwargs(),
             )
-            rows = np.asarray(X[idx], dtype=np.float32)
-        report(0.55)
-        emb = reduce_to_rgb(
-            rows,
-            params.method,
-            progress=lambda f: report(0.55 + 0.45 * f),
-            **params.estimator_kwargs(),
-        )
+            return emb
+
+        emb = cache.array(f"reduced-{reduced_key}", reduced)
+        sample = sample_rows(emb.shape[0], params.n_sample, params.seed)
+        colours = colorize(emb, sample=sample, **params.colorize_kwargs())
+        report(1.0)
         values = np.zeros((image.n_spectra, 3), np.float32)
-        values[idx] = emb
+        values[idx] = colours
         out = np.zeros((*image.shape, 3), np.uint8)
         yx = image.coords
         out[yx[:, 0], yx[:, 1]] = np.round(values * 255).astype(np.uint8)

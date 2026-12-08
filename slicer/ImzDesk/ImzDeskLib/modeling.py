@@ -26,7 +26,7 @@ import numpy as np
 import yaml
 from pydantic import BaseModel, Field, model_validator
 
-from imzdesk import Image
+from imzdesk import UNLABELED, Image
 from imzdesk.sidecar import SIDECAR_DIR, atomic_write, save_array, save_yaml
 
 from .cache import ImageCache, open_image
@@ -249,7 +249,7 @@ class ExperimentResult:
         return self.directory is not None and self.prediction_path(image_id).is_file()
 
     def prediction(self, image_id: str) -> np.ndarray:
-        """Predicted ``(h, w)`` uint8 label raster (``0`` where nothing was predicted)."""
+        """Predicted ``(h, w)`` uint8 label raster (``255`` where nothing was predicted)."""
         return np.load(self.prediction_path(image_id), allow_pickle=False)
 
     def summary(self) -> dict:
@@ -513,8 +513,8 @@ class Experiment:
                 report(base + span * (0.5 + 0.5 * j / len(test)), f"{tag}: predicting {img.name}")
                 pred = self._predict(model, features[i])
                 if save:
-                    raster = img.raster(pred, fill=0).astype(np.uint8)
-                    raster[~img.crop_mask] = 0
+                    raster = img.raster(pred, fill=UNLABELED).astype(np.uint8)
+                    raster[~img.crop_mask] = UNLABELED
                     save_array(raster, run_path / "predictions" / f"{_file_id(i)}.npy")
                 idx, y = labeled[i]
                 if idx.size:

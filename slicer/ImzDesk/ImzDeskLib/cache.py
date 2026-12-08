@@ -1,12 +1,13 @@
 """Disposable per-image cache in ``.imzDesk/<stem>.cache/``.
 
-Entries are keyed by a fingerprint of the imzML and ibd files (size and
-modification time), so editing or replacing an image invalidates them.
+Entries are named by what they hold and the parameters that made them, and
+nothing else: images are written once and then only read, so the cache does
+not check them for changes (delete the folder after replacing an image). When
+the way an entry is computed changes, its name changes too.
 """
 
 from __future__ import annotations
 
-import hashlib
 import logging
 from pathlib import Path
 
@@ -18,34 +19,22 @@ from imzdesk.sidecar import SidecarPaths, atomic_write
 
 log = logging.getLogger(__name__)
 
-CACHE_VERSION = 1
-
-
-def fingerprint(*paths: Path) -> str:
-    """Short hash of the size and modification time of ``paths``."""
-    h = hashlib.sha1(str(CACHE_VERSION).encode())
-    for p in paths:
-        st = Path(p).stat()
-        h.update(f"{p}|{st.st_size}|{st.st_mtime_ns}".encode())
-    return h.hexdigest()[:16]
-
 
 class ImageCache:
     """Cache of expensive results for one image.
 
     Parameters
     ----------
-    imzml, ibd : Path
-        The image files.
+    imzml : Path
+        The image's imzML file; the cache sits in its ``.imzDesk`` folder.
     """
 
-    def __init__(self, imzml: Path, ibd: Path) -> None:
+    def __init__(self, imzml: Path) -> None:
         self.directory = SidecarPaths(imzml).file("cache")
-        self.key = fingerprint(imzml, ibd)
 
     def path(self, name: str, suffix: str) -> Path:
         """File for entry ``name``."""
-        return self.directory / f"{name}-{self.key}.{suffix}"
+        return self.directory / f"{name}.{suffix}"
 
     def index(self, imzml: Path) -> ImzMLIndex:
         """The parsed imzML index, from cache when possible."""
@@ -80,7 +69,7 @@ class ImageCache:
 
 def open_image(imzml: Path, ibd: Path) -> tuple[Image, ImageCache]:
     """Open an image, reusing its cached index."""
-    cache = ImageCache(imzml, ibd)
+    cache = ImageCache(imzml)
     return Image(imzml, ibd, index=cache.index(imzml)), cache
 
 

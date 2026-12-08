@@ -15,14 +15,24 @@ from slicer.i18n import tr as _
 import slicer
 
 from .common import ask_text, set_setting, setting
+from .icons import pixmap
 from .inspector import Page
-from .style import flat_button, hint, muted, section
+from .style import button, flat_button, hint, muted, section
+
+BACKGROUND_NAME = "Background"
+BACKGROUND_SEGMENT = "imzDesk_0"  # ImzDesk.BACKGROUND_SEGMENT: the segment of class 0
 
 ERASER_PREVIEW = (0.12, 0.12, 0.14)
 log = logging.getLogger(__name__)
 
-TOOL_EFFECTS = {"brush": "Paint", "eraser": "Erase", "wand": "Magic wand"}
-EFFECTS = ["Paint", "Erase", "Magic wand", "Islands", "Smoothing", "Scissors"]
+TOOL_EFFECTS = {
+    "marquee": "Selection",
+    "lasso": "Selection",
+    "wand": "Magic wand",
+    "brush": "Paint",
+    "eraser": "Erase",
+}
+EFFECTS = ["Selection", "Magic wand", "Paint", "Erase", "Islands", "Smoothing", "Scissors"]
 PALETTE = [
     "#D62728",
     "#2CA02C",
@@ -39,17 +49,22 @@ PALETTE = [
 
 class _MenuFilter(qt.QObject):
     """Replaces the class table's own context menu (Slicer's, with items such as
-    "Jump slices" that make no sense here) with ours."""
+    "Jump slices" that make no sense here) with ours, and its double-clicks: on a
+    colour Slicer opens its terminology dialog (anatomical codes with their
+    colours), on a name it edits in place; both go to our dialogs instead."""
 
-    def __init__(self, view, on_menu) -> None:
+    def __init__(self, view, on_menu, on_double_click) -> None:
         qt.QObject.__init__(self, view)
         self.view = view
         self.on_menu = on_menu
+        self.on_double_click = on_double_click
 
     def eventFilter(self, obj, event):
         if event.type() == qt.QEvent.ContextMenu:
             self.on_menu(event.pos(), event.globalPos())
             return True
+        if event.type() == qt.QEvent.MouseButtonDblClick:
+            return bool(self.on_double_click(event.pos()))
         return False
 
 
@@ -71,6 +86,7 @@ class LabelsPage(Page):
             )
         )
         self.tool = None
+        self.locked: set[int] = set()  # ids of the classes whose pixels no tool may change
         self._feedback = _StrokePreview(self)
         self.editor = slicer.qMRMLSegmentEditorWidget()
         self.editor.setMRMLScene(slicer.mrmlScene)
@@ -97,7 +113,7 @@ class LabelsPage(Page):
                 w.setMaximumHeight(0) if name in ("EffectsGroupBox", "UndoRedoGroupBox") else None
         table = self.editor.findChild("qMRMLSegmentsTableView", "SegmentsTableView")
         if table is not None:
-            for prop in ("statusColumnVisible", "layerColumnVisible", "opacityColumnVisible"):
+            for prop in ("layerColumnVisible", "opacityColumnVisible"):
                 try:
                     setattr(table, prop, False)
                 except AttributeError:
@@ -117,20 +133,35 @@ class LabelsPage(Page):
         self._menu_filter = None
         view = table.findChild("QTableView") if table is not None else None
         if view is not None:
-            self._menu_filter = _MenuFilter(view, self._on_table_menu)
+            self._menu_filter = _MenuFilter(view, self._on_table_menu, self._on_table_double_click)
             view.viewport().installEventFilter(self._menu_filter)
+            view.editTriggers = qt.QAbstractItemView.NoEditTriggers  # renaming is our dialog
             self._table_view = view
+            # the status column holds a lock button per class instead of Slicer's status
+            column = table.model().statusColumn
+            view.horizontalHeader().setSectionResizeMode(column, qt.QHeaderView.Fixed)
+            view.setColumnWidth(column, 28)
+            proxy = view.model()
+            for signal in (
+                "rowsInserted(QModelIndex,int,int)",
+                "rowsRemoved(QModelIndex,int,int)",
+                "rowsMoved(QModelIndex,int,int,QModelIndex,int)",
+                "modelReset()",
+                "layoutChanged()",
+            ):
+                proxy.connect(signal, self.place_locks)
         help_browser = self.editor.findChild("QWidget", "EffectHelpBrowser")
         if help_browser is not None:
             help_browser.visible = False
-        # brush options are ours (size slider, overwrite); only the wand keeps its own
+        # brush options are ours (size slider, class locks); only the wand keeps its own
         self.options_box = self.editor.findChild("QWidget", "OptionsGroupBox")
         self.masking_box = self.editor.findChild("QWidget", "MaskingGroupBox")
         self._shown_options = False
         if table is not None:
             table.toolTip = _(
                 "Double-click a name to rename the class, or its colour to change it. "
-                "Keys 1–9 pick a class."
+                "The lock keeps a class's pixels from every tool. "
+                "Keys 1–9 pick a class. Background is always there and keeps its name."
             )
         self.editor.enabled = False
         b.addWidget(self.editor)
@@ -147,13 +178,6 @@ class LabelsPage(Page):
 
         b.addSpacing(10)
         b.addWidget(section(_("Painting")))
-        self.overwrite_check = qt.QCheckBox(_("Overwrite labels (O)"))
-        self.overwrite_check.toolTip = _(
-            "On: the brush and the wand relabel pixels that already have a class. "
-            "Off: they only label unlabeled pixels."
-        )
-        self.overwrite_check.checked = True
-        b.addWidget(self.overwrite_check)
         size_row = qt.QHBoxLayout()
         size_row.addWidget(qt.QLabel(_("Brush")))
         self.brush_slider = qt.QSlider(qt.Qt.Horizontal)
@@ -168,11 +192,25 @@ class LabelsPage(Page):
         b.addWidget(self.tool_hint)
         self.state_label = muted("")
         b.addWidget(self.state_label)
+
+        b.addSpacing(10)
+        b.addWidget(section(_("From the optical image")))
+        self.background_button = button(_("Label the slide's background"), "scan")
+        self.background_button.toolTip = _(
+            "Find the tissue in the registered optical image and give the selected class "
+            "to the pixels on bare glass (less than a quarter on tissue). "
+            "Locked classes keep their pixels; Ctrl+Z undoes it."
+        )
+        b.addWidget(self.background_button)
+        self.background_hint = hint(
+            _("Select the class for the background (e.g. Background) first.")
+        )
+        b.addWidget(self.background_hint)
         self.finish()
+        self.background_button.connect("clicked()", self.c.label_background)
 
         self.add_button.connect("clicked()", self._on_add)
         self.remove_button.connect("clicked()", self._on_remove)
-        self.overwrite_check.connect("toggled(bool)", self._apply_overwrite)
         self.brush_slider.connect("valueChanged(int)", self._on_brush)
         self.up_button.connect("clicked()", lambda: self.move_class(-1))
         self.down_button.connect("clicked()", lambda: self.move_class(1))
@@ -195,7 +233,7 @@ class LabelsPage(Page):
             slicer.mrmlScene.AddNode(node)
         if self.editor.mrmlSegmentEditorNode() is not node:
             self.editor.setMRMLSegmentEditorNode(node)
-        self._apply_overwrite(self.overwrite_check.checked)
+        self._apply_editing()
 
     def attach(self, segmentation_node, volume_node) -> None:
         """Edit ``segmentation_node`` on the geometry of ``volume_node``."""
@@ -205,11 +243,12 @@ class LabelsPage(Page):
         self.editor.enabled = segmentation_node is not None
         seg = segmentation_node.GetSegmentation() if segmentation_node else None
         self.fit_table()
+        self.place_locks()
         if seg is not None and seg.GetNumberOfSegments() and not self.editor.currentSegmentID():
             self.editor.setCurrentSegmentID(seg.GetNthSegmentID(0))
 
     def _hide_editor_parts(self) -> None:
-        """Only the wand keeps the editor's own options; masking is the overwrite box below."""
+        """Only the wand keeps the editor's own options; masking is done by the class locks."""
         if self.options_box is not None:
             self.options_box.visible = self._shown_options
         if self.masking_box is not None:
@@ -272,10 +311,22 @@ class LabelsPage(Page):
             self.editor.setActiveEffect(None)
             self._shown_options = False
             self._hide_editor_parts()
-            self.tool_hint.text = _("Pick Brush (B), Eraser (E) or Wand (W) in the tool bar.")
+            self.tool_hint.text = _(
+                "Pick Marquee (M), Lasso (L), Wand (W), Brush (B) or Eraser (E) in the tool bar."
+            )
             return
         self.ensure_editor_node()
-        self.editor.setActiveEffectByName(effect)
+        if effect == "Selection":
+            shape = self.c.tool_variants.get(tool)
+            current = self.editor.activeEffect()
+            if current is not None and current.name == effect:
+                current.self().cancel()  # a different shape: drop the one being drawn
+            else:
+                self.editor.setActiveEffectByName(effect)
+            self.editor.activeEffect().setParameter("Shape", shape)
+            self.editor.activeEffect().self().logic = self.c.logic
+        else:
+            self.editor.setActiveEffectByName(effect)
         self._shown_options = tool == "wand"
         self._hide_editor_parts()
         qt.QTimer.singleShot(0, self._hide_editor_parts)  # the editor re-shows them later
@@ -289,8 +340,41 @@ class LabelsPage(Page):
                 e.setParameter("EraseAllSegments", 1)  # clear whatever class is there
             self._on_brush(self.brush_slider.value)
             self._feedback.install()
-        self._apply_overwrite(self.overwrite_check.checked)
-        self.tool_hint.text = {
+        self._apply_editing()
+        self.tool_hint.text = self._hint(tool)
+        for w in (self.brush_slider, self.brush_value):
+            w.enabled = tool in ("brush", "eraser")
+
+    def _hint(self, tool: str) -> str:
+        shift = _("Shift at the start removes them from it instead.")
+        if tool == "marquee":
+            return (
+                _(
+                    "Drag across the pixels to give them the selected class; Ctrl keeps the shape "
+                    "square or round."
+                )
+                + " "
+                + shift
+            )
+        if tool == "lasso":
+            return (
+                {
+                    "freehand": _("Drag around the pixels to give them the selected class."),
+                    "polygon": _(
+                        "Click the corners around the pixels to give them the selected class; "
+                        "double-click, Enter or a click on the first corner closes the outline. "
+                        "Backspace removes the last corner."
+                    ),
+                    "magnetic": _(
+                        "Click on an edge of the image and move along it: the outline snaps to "
+                        "edges and fastens itself (click to fasten it by hand). Double-click, Enter "
+                        "or a click on the first point closes it; Backspace removes the last point."
+                    ),
+                }[self.c.tool_variants.get("lasso", "freehand")]
+                + " "
+                + shift
+            )
+        return {
             "brush": _("Drag over the image to paint the selected class. [ and ] change the size."),
             "eraser": _("Drag over the image to clear labels. [ and ] change the size."),
             "wand": _(
@@ -298,8 +382,6 @@ class LabelsPage(Page):
                 "Shift-click removes them."
             ),
         }[tool]
-        for w in (self.brush_slider, self.brush_value):
-            w.enabled = tool in ("brush", "eraser")
 
     def _on_brush(self, value: int) -> None:
         self.brush_value.text = f"{value} px"
@@ -316,12 +398,62 @@ class LabelsPage(Page):
             e.setParameter(name, float(pixel * 200))
         e.setParameter("BrushAbsoluteDiameter", float(value * pixel))
 
+    def current_class(self) -> str | None:
+        """Name of the selected class, or ``None``."""
+        node = self.editor.segmentationNode()
+        sid = self.editor.currentSegmentID()
+        if node is None or not sid:
+            return None
+        segment = node.GetSegmentation().GetSegment(sid)
+        return segment.GetName() if segment is not None else None
+
+    def label_selected(self, mask, remove: bool = False) -> bool:
+        """Give the selected class to the pixels of ``mask`` (``(h, w)`` bool), or take
+        it from them, as the wand does: undoable, and locked classes keep their pixels."""
+        import vtk
+
+        effect = self.editor.effectByName(TOOL_EFFECTS["wand"])
+        volume = self.editor.sourceVolumeNode()
+        if effect is None or volume is None or not self.editor.currentSegmentID():
+            return False
+        self.ensure_editor_node()
+        source = slicer.vtkOrientedImageData()
+        source.SetExtent(volume.GetImageData().GetExtent())
+        m = vtk.vtkMatrix4x4()
+        volume.GetIJKToRASMatrix(m)
+        source.SetImageToWorldMatrix(m)
+        effect.self().apply(source, mask, remove)
+        return True
+
+    def _selection(self):
+        """The marquee/lasso effect while it is active, else ``None``."""
+        e = self.editor.activeEffect()
+        return e.self() if e is not None and e.name == TOOL_EFFECTS["lasso"] else None
+
+    def cancel_shape(self) -> bool:
+        """Drop the marquee or lasso shape being drawn; ``False`` if there is none."""
+        e = self._selection()
+        return e is not None and e.cancel()
+
+    def finish_shape(self) -> bool:
+        """Close the lasso being drawn and label its pixels; ``False`` if there is none."""
+        e = self._selection()
+        return e is not None and e.finish()
+
+    def undo_shape_point(self) -> bool:
+        """Remove the last corner of the lasso being drawn; ``False`` if there is none."""
+        e = self._selection()
+        return e is not None and e.drawing() and (e.undo_point() or True)
+
     def undo(self) -> None:
-        """Undo the last label edit (the editor's own, hidden, button does it reliably)."""
-        self._click("UndoButton")
+        """Undo the last label edit (the editor's own, hidden, button does it reliably).
+
+        Undo and redo may change locked classes: they take back what was done.
+        """
+        self.c.reverting_labels(lambda: self._click("UndoButton"))
 
     def redo(self) -> None:
-        self._click("RedoButton")
+        self.c.reverting_labels(lambda: self._click("RedoButton"))
 
     def _click(self, name: str) -> None:
         button = self.editor.findChild("QAbstractButton", name)
@@ -331,26 +463,91 @@ class LabelsPage(Page):
     def change_brush(self, delta: int) -> None:
         self.brush_slider.value = max(1, min(60, self.brush_slider.value + delta))
 
-    def toggle_overwrite(self) -> None:
-        self.overwrite_check.checked = not self.overwrite_check.checked
-
-    def _apply_overwrite(self, on: bool) -> None:
-        """Overwrite on: paint anywhere, taking pixels from other classes. Off: only
-        unlabeled pixels can be painted (the eraser still clears everything)."""
+    def _apply_editing(self) -> None:
+        """The tools may paint anywhere, taking pixels from other classes; the
+        workbench then gives locked classes their pixels back (see :meth:`set_locked`)."""
         node = self.editor.mrmlSegmentEditorNode()
         if node is None:
             return
-        node.SetOverwriteMode(
-            slicer.vtkMRMLSegmentEditorNode.OverwriteAllSegments
-            if on
-            else slicer.vtkMRMLSegmentEditorNode.OverwriteNone
-        )
-        everywhere = on or self.tool == "eraser"
-        node.SetMaskMode(
-            slicer.vtkMRMLSegmentationNode.EditAllowedEverywhere
-            if everywhere
-            else slicer.vtkMRMLSegmentationNode.EditAllowedOutsideAllSegments
-        )
+        node.SetOverwriteMode(slicer.vtkMRMLSegmentEditorNode.OverwriteAllSegments)
+        node.SetMaskMode(slicer.vtkMRMLSegmentationNode.EditAllowedEverywhere)
+
+    # -- class locks -------------------------------------------------------------------------
+    def _class_id(self, sid: str) -> int | None:
+        logic = self.c.logic
+        if logic is None or logic.segmentation_node is None:
+            return None
+        return dict(logic.segment_class_ids()).get(sid)
+
+    def is_locked(self, sid: str) -> bool:
+        """Whether the class of segment ``sid`` is locked."""
+        return self._class_id(sid) in self.locked
+
+    def set_locked(self, sid: str, on: bool) -> None:
+        """Lock (or unlock) the class of segment ``sid``.
+
+        A locked class keeps its pixels: no tool can give them another class or
+        clear them, though it may still gain unlabeled pixels and those of
+        classes that are not locked. Locks hold for the session, across images.
+        """
+        cid = self._class_id(sid)
+        if cid is None or (cid in self.locked) == on:
+            return
+        (self.locked.add if on else self.locked.discard)(cid)
+        self.place_locks()
+        self.c.locks_changed()
+        segment = self._segment(sid)
+        if segment is not None:
+            text = _("{name} is locked") if on else _("{name} is unlocked")
+            slicer.util.showStatusMessage(text.format(name=segment.GetName()), 2000)
+
+    def place_locks(self, *_args) -> None:
+        """Put a lock button on every row of the class table (again once rows changed)."""
+        self._place_locks()
+        qt.QTimer.singleShot(0, self._place_locks)  # the view lays out new rows later
+
+    def _place_locks(self) -> None:
+        view, table = self._table_view, self.table
+        logic = self.c.logic
+        if view is None or view.model() is None or logic is None:
+            return
+        if logic.segmentation_node is None:
+            return
+        ids = dict(logic.segment_class_ids())
+        proxy, column = view.model(), table.model().statusColumn
+        for row in range(proxy.rowCount()):
+            sid = table.segmentIDForRow(row)
+            index = proxy.index(row, column)
+            lock = view.indexWidget(index)
+            if lock is None or lock.property("segment") != sid:
+                lock = self._lock_button(sid)
+                view.setIndexWidget(index, lock)
+            on = ids.get(sid) in self.locked
+            lock.blockSignals(True)
+            lock.checked = on
+            lock.blockSignals(False)
+            lock.toolTip = (
+                _("Locked: no tool changes this class's pixels. Click to unlock.")
+                if on
+                else _("Lock this class, so no tool changes its pixels")
+            )
+
+    def _lock_button(self, sid: str):
+        lock = qt.QToolButton()
+        lock.setProperty("segment", sid)
+        lock.checkable = True
+        lock.autoRaise = True
+        lock.focusPolicy = qt.Qt.NoFocus
+        pal = qt.QApplication.palette()
+        faint = pal.color(qt.QPalette.Disabled, qt.QPalette.WindowText).name()
+        strong = pal.color(qt.QPalette.WindowText).name()
+        ic = qt.QIcon()
+        ic.addPixmap(pixmap("lock-open", 14, faint), qt.QIcon.Normal, qt.QIcon.Off)
+        ic.addPixmap(pixmap("lock", 14, strong), qt.QIcon.Normal, qt.QIcon.On)
+        lock.setIcon(ic)
+        lock.setIconSize(qt.QSize(14, 14))
+        lock.connect("toggled(bool)", lambda on, sid=sid: self.set_locked(sid, on))
+        return lock
 
     def stroke_color(self) -> tuple[float, float, float]:
         """Colour of the stroke preview: the selected class, or dark for the eraser."""
@@ -401,13 +598,9 @@ class LabelsPage(Page):
         if node is None:
             return
         name = ask_text(_("New class"), _("Name:"), "")
-        if not name or not name.strip():
+        if not name or not name.strip() or self._name_taken(name):
             return
         seg = node.GetSegmentation()
-        used = {seg.GetNthSegment(i).GetName() for i in range(seg.GetNumberOfSegments())}
-        if name.strip() in used:
-            slicer.util.errorDisplay(_("A class with this name exists already."))
-            return
         from ImzDesk import hex_to_rgb
 
         color = PALETTE[seg.GetNumberOfSegments() % len(PALETTE)]
@@ -415,6 +608,22 @@ class LabelsPage(Page):
         self.editor.setCurrentSegmentID(sid)
         self.fit_table()
         self.c.labels_modified()
+
+    def _on_table_double_click(self, pos) -> bool:
+        """Rename or recolour the class double-clicked in the table."""
+        view = self._table_view
+        index = view.indexAt(pos)
+        model = self.table.model() if self.table is not None else None
+        if not index.isValid() or model is None:
+            return False
+        column = index.column()
+        if column not in (model.colorColumn, model.nameColumn):
+            return False
+        view.selectRow(index.row())
+        sid = self.editor.currentSegmentID()
+        if sid:
+            (self._recolor if column == model.colorColumn else self._rename)(sid)
+        return True
 
     def _on_table_menu(self, pos, global_pos) -> None:
         from .icons import icon
@@ -430,34 +639,69 @@ class LabelsPage(Page):
             return
         seg = node.GetSegmentation()
         n, i = seg.GetNumberOfSegments(), seg.GetSegmentIndex(sid)
+        background = sid == BACKGROUND_SEGMENT
+        locked = self.is_locked(sid)
         menu = qt.QMenu(view)
-        menu.addAction(icon("pencil"), _("Rename…"), lambda: self._rename(sid))
+        menu.addAction(
+            icon("lock-open" if locked else "lock"),
+            _("Unlock") if locked else _("Lock"),
+            lambda: self.set_locked(sid, not locked),
+        )
+        menu.addSeparator()
+        rename = menu.addAction(icon("pencil"), _("Rename…"), lambda: self._rename(sid))
+        rename.enabled = not background
         menu.addAction(icon("palette"), _("Change colour…"), lambda: self._recolor(sid))
         menu.addSeparator()
         up = menu.addAction(icon("chevron-up"), _("Move up"), lambda: self.move_class(-1))
-        up.enabled = i > 0
+        up.enabled = i > 1 and not background  # Background stays first
         down = menu.addAction(icon("chevron-down"), _("Move down"), lambda: self.move_class(1))
-        down.enabled = i < n - 1
+        down.enabled = i < n - 1 and not background
         menu.addSeparator()
         menu.addAction(icon("eye"), _("Show only this class"), lambda: self._show_only(sid))
         menu.addAction(_("Show all classes"), lambda: self._show_only(None))
         menu.addSeparator()
-        menu.addAction(icon("eraser"), _("Clear its labels"), lambda: self._clear(sid))
-        menu.addAction(icon("trash-2"), _("Remove from this image"), self._on_remove)
+        clear = menu.addAction(icon("eraser"), _("Clear its labels"), lambda: self._clear(sid))
+        clear.enabled = not locked
+        remove = menu.addAction(icon("trash-2"), _("Remove from this image"), self._on_remove)
+        remove.enabled = not background and not locked
         menu.exec_(global_pos)
 
     def _segment(self, sid: str):
         node = self.c.logic.segmentation_node if self.c.logic else None
         return node.GetSegmentation().GetSegment(sid) if node is not None else None
 
+    def _name_taken(self, name: str, sid: str | None = None) -> bool:
+        """Whether ``name`` is Background's or another class's (case aside); says so."""
+        node = self.c.logic.segmentation_node if self.c.logic else None
+        seg = node.GetSegmentation() if node is not None else None
+        key = name.strip().casefold()
+        others = {
+            seg.GetNthSegment(i).GetName().strip().casefold()
+            for i in range(seg.GetNumberOfSegments() if seg is not None else 0)
+            if seg.GetNthSegmentID(i) != sid
+        }
+        if key == BACKGROUND_NAME.casefold():
+            slicer.util.errorDisplay(_("Background is a class of its own already."))
+            return True
+        if key in others:
+            slicer.util.errorDisplay(_("A class with this name exists already."))
+            return True
+        return False
+
     def _rename(self, sid: str) -> None:
         segment = self._segment(sid)
         if segment is None:
             return
+        if sid == BACKGROUND_SEGMENT:
+            slicer.util.showStatusMessage(_("Background keeps its name."), 3000)
+            return
         name = ask_text(_("Rename class"), _("Name:"), segment.GetName())
-        if name and name.strip() and name.strip() != segment.GetName():
-            segment.SetName(name.strip())
-            self.c.labels_modified()
+        if not name or not name.strip() or name.strip() == segment.GetName():
+            return
+        if self._name_taken(name, sid):
+            return
+        segment.SetName(name.strip())
+        self.c.labels_modified()
 
     def _recolor(self, sid: str) -> None:
         segment = self._segment(sid)
@@ -478,9 +722,19 @@ class LabelsPage(Page):
             other = seg.GetNthSegmentID(k)
             display.SetSegmentVisibility(other, sid is None or other == sid)
 
+    def _refuse_locked(self, sid: str) -> bool:
+        """Say so and return ``True`` if the class of ``sid`` is locked."""
+        if not self.is_locked(sid):
+            return False
+        name = self._segment(sid).GetName()
+        slicer.util.errorDisplay(_("{name} is locked. Unlock it first.").format(name=name))
+        return True
+
     def _clear(self, sid: str) -> None:
         segment = self._segment(sid)
-        if segment is None or not slicer.util.confirmOkCancelDisplay(
+        if segment is None or self._refuse_locked(sid):
+            return
+        if not slicer.util.confirmOkCancelDisplay(
             _("Clear every {name} label on this image?").format(name=segment.GetName())
         ):
             return
@@ -498,6 +752,16 @@ class LabelsPage(Page):
         node = self.c.logic.segmentation_node if self.c.logic else None
         sid = self.editor.currentSegmentID()
         if node is None or not sid:
+            return
+        if sid == BACKGROUND_SEGMENT:
+            slicer.util.errorDisplay(
+                _(
+                    "Background is always a class. To unlabel its pixels, right-click it and "
+                    "choose Clear its labels."
+                )
+            )
+            return
+        if self._refuse_locked(sid):
             return
         seg = node.GetSegmentation()
         name = seg.GetSegment(sid).GetName()

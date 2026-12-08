@@ -12,7 +12,7 @@ from ImzDeskLib.modeling import (
 )
 from pydantic import ValidationError
 
-from imzdesk import Image, ImageMetadata
+from imzdesk import UNLABELED, Image, ImageMetadata
 
 from ..conftest import write_two_class
 
@@ -93,7 +93,7 @@ def test_holdout_with_crop_and_leak_warning(workspace):
     result = Experiment(spec, paths, runs_dir(root)).run()
     assert "Subjects in both" in result.warnings[0]
     pred = result.prediction(ids[1])
-    assert (pred[4:] == 0).all() and (pred[:4] > 0).all()
+    assert (pred[4:] == UNLABELED).all() and (pred[:4] != UNLABELED).all()
     assert result.has_prediction(ids[1]) and not result.has_prediction(ids[0])
     # runs from earlier versions stored predictions under nested folders
     flat = result.prediction_path(ids[1])
@@ -122,11 +122,11 @@ def test_experiment_errors(workspace, tmp_path):
     with pytest.raises(ValueError, match="two subjects"):
         Experiment(same, paths, root).run()
     for i in ids[2:]:
-        Image(paths[i][0]).save_labels(np.zeros((8, 10), np.uint8))
+        Image(paths[i][0]).save_labels(np.full((8, 10), UNLABELED, np.uint8))
     spec = ExperimentSpec(images=ids[1:], classes=[1, 2], k=2)
     with pytest.raises(ValueError, match="no labeled training pixels"):
         Experiment(spec, paths, root).run()
-    one = np.zeros((8, 10), np.uint8)
+    one = np.full((8, 10), UNLABELED, np.uint8)
     one[:, :2] = 1
     for i in ids[2:]:
         Image(paths[i][0]).save_labels(one)

@@ -30,6 +30,7 @@ for _name in ("numba", "httpx2", "httpcore2", "httpx", "httpcore", "urllib3", "f
     logging.getLogger(_name).setLevel(logging.WARNING)
 
 SEGMENT_PREFIX = "imzDesk_"
+BACKGROUND_SEGMENT = f"{SEGMENT_PREFIX}0"
 WAND_BIN_WIDTH = 1.0
 MODULE_DIR = Path(__file__).resolve().parent
 
@@ -67,18 +68,23 @@ def rgb_to_hex(rgb) -> str:
     return "#" + "".join(f"{round(max(0.0, min(1.0, v)) * 255):02X}" for v in rgb[:3])
 
 
-def register_wand_effect() -> None:
-    """Add the magic wand to the Segment Editor (once per session)."""
+EFFECTS = {"Magic wand": "MagicWand.py", "Selection": "Selection.py"}
+
+
+def register_effects() -> None:
+    """Add the magic wand and the marquee/lasso effect to the Segment Editor (once per session)."""
     try:
         import qSlicerSegmentationsEditorEffectsPythonQt as effects
     except ImportError:
         return
     factory = slicer.qSlicerSegmentEditorEffectFactory.instance()
-    if any(e.name == "Magic wand" for e in factory.registeredEffects()):
-        return
-    instance = effects.qSlicerSegmentEditorScriptedEffect(None)
-    instance.setPythonSource(str(MODULE_DIR / "ImzDeskEffects" / "MagicWand.py").replace("\\", "/"))
-    instance.self().register()
+    registered = {e.name for e in factory.registeredEffects()}
+    for name, script in EFFECTS.items():
+        if name in registered:
+            continue
+        instance = effects.qSlicerSegmentEditorScriptedEffect(None)
+        instance.setPythonSource(str(MODULE_DIR / "ImzDeskEffects" / script).replace("\\", "/"))
+        instance.self().register()
 
 
 #
@@ -105,7 +111,7 @@ class ImzDesk(ScriptedLoadableModule):
         self.parent.acknowledgementText = _(
             "Developed at the Med-i Lab / Perk Lab, Queen's University."
         )
-        slicer.app.connect("startupCompleted()", register_wand_effect)
+        slicer.app.connect("startupCompleted()", register_effects)
 
 
 #
@@ -113,7 +119,7 @@ class ImzDesk(ScriptedLoadableModule):
 #
 
 IMAGE_PAGES = ["display", "labels", "optical", "metadata"]
-PAINT_TOOLS = ("brush", "eraser", "wand")
+PAINT_TOOLS = ("marquee", "lasso", "wand", "brush", "eraser")
 DOCS_URL = "https://aryan-f.github.io/imzDesk/workbench/"
 SHORTCUTS = [
     (
@@ -122,18 +128,22 @@ SHORTCUTS = [
             ("V", _("Navigate: drag to pan, scroll to zoom")),
             ("P", _("Probe: click a pixel for its spectrum, Shift-click to compare")),
             ("C", _("Crop")),
+            ("M / Shift+M", _("Marquee / next marquee (rectangular, elliptical)")),
+            ("L / Shift+L", _("Lasso / next lasso (freehand, polygonal, magnetic)")),
+            ("W", _("Magic wand")),
             ("B", _("Brush")),
             ("E", _("Eraser")),
-            ("W", _("Magic wand")),
-            ("L", _("Landmarks")),
-            ("Esc", _("Back to Navigate / cancel the crop")),
-            ("Enter", _("Apply the crop")),
+            ("K", _("Landmarks")),
+            ("Esc", _("Drop the shape being drawn / back to Navigate / cancel the crop")),
+            ("Enter", _("Close the lasso / apply the crop")),
+            ("Backspace", _("Remove the lasso's last corner or point")),
         ],
     ),
     (
         _("Images"),
         [
             ("← / →", _("Previous / next image")),
+            ("Right-drag", _("Pan, whatever the tool")),
             ("F", _("Fit the image to the view")),
             ("S", _("Spectrum plot")),
             ("Click on the plot", _("Ion image at that m/z")),
@@ -146,7 +156,6 @@ SHORTCUTS = [
             ("1 – 9", _("Pick a class")),
             ("Alt+↑ / Alt+↓", _("Move the selected class up / down")),
             ("[ / ]", _("Smaller / larger brush")),
-            ("O", _("Overwrite labels")),
             ("Ctrl+Z / Ctrl+Shift+Z", _("Undo / redo")),
         ],
     ),
@@ -154,6 +163,8 @@ SHORTCUTS = [
         _("Workbench"),
         [
             ("Ctrl+1 / Ctrl+2", _("Images / Modeling")),
+            ("Ctrl+B", _("Show or hide the image list")),
+            ("Ctrl+Alt+B", _("Show or hide the side panel")),
             ("Ctrl+S", _("Save now (everything is saved automatically)")),
         ],
     ),
@@ -194,6 +205,9 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self._segmentation = None
         self._modeling_dirty = True
         self._label_timer = None
+        self._locked_before = None  # label raster after the last edit, while classes are locked
+        self._enforcing_locks = False
+        self._reverting = False
 
     @property
     def module_dir(self) -> Path:
@@ -263,7 +277,7 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         from ImzDeskWidgets.style import stylesheet
         from ImzDeskWidgets.viewer import ViewInteraction
 
-        register_wand_effect()
+        register_effects()
         self.logic = ImzDeskLogic()
         self.monitor = JobMonitor(2)
         self.logic.run_modal = self.monitor.run_modal
@@ -275,6 +289,13 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if self.layout_mode not in ("msi", "split", "overlay"):
             self.layout_mode = "split"
         self.spectrum_visible = setting("SpectrumVisible", "false") in (True, "true")
+        from ImzDeskWidgets.shell import TOOL_VARIANTS
+
+        self.tool_variants = {}
+        for tool, variants in TOOL_VARIANTS.items():
+            keys = [v[0] for v in variants]
+            chosen = setting(f"{tool.capitalize()}Shape", keys[0])
+            self.tool_variants[tool] = chosen if chosen in keys else keys[0]
         self.linked = setting("Linked", "true") in (True, "true")
         try:
             self.opacity = min(1.0, max(0.0, float(setting("Opacity", 0.5))))
@@ -287,8 +308,9 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.inspector = Inspector()
         self.inspector.styleSheet = css
         self.display_page = self.inspector.add(DisplayPage(self))
-        self.labels_page = self.inspector.add(LabelsPage(self))
+        # in the order of the work: render the image, register the optical image, annotate
         self.optical_page = self.inspector.add(OpticalPage(self))
+        self.labels_page = self.inspector.add(LabelsPage(self))
         self.metadata_page = self.inspector.add(MetadataPage(self))
         self.setup_page = self.inspector.add(ModelingSetupPage(self))
         self.inspector.set_visible_pages(IMAGE_PAGES)
@@ -505,7 +527,7 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.logic.load(entry, image, cache, tic, colormap=self.colormap, clip=self.clip)
             self.labels_page.attach(self.logic.segmentation_node, self.logic.volume_node)
             self._observe_segmentation()
-        self.display_page.set_mode("tic")
+        self.display_page.set_mode("aggregate")
         self.update_pages()
         if self.tool == "landmark":
             self.set_tool("navigate")
@@ -576,16 +598,18 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if not self.has_image():
             return
         self.display_page.set_mode(mode)
-        if mode != "ion":
+        method = self.display_page.method()
+        if method != "ion":
             self.logic.spectrum.set_marker(None)
-        if mode == "tic":
+        if method == "tic":
             self.logic.show_tic()
-        elif mode == "ion":
+        elif method == "ion":
             self.show_ion()
         elif self.logic.rgb_node is not None:
             self.logic.show_rgb()
         elif not self.compute_rgb(self.display_page.rgb.params()):
-            self.set_display("tic")  # dependencies declined: do not leave False RGB selected
+            # dependencies declined: do not leave False RGB selected
+            self.set_display("aggregate")
 
     def set_colormap(self, name: str) -> None:
         from ImzDeskWidgets.common import set_setting
@@ -602,7 +626,7 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if not self.has_image():
             return
         mz, tol = self.display_page.ion_mz.value, self.display_page.ion_tol.value
-        self.display_page.set_mode("ion")
+        self.display_page.set_mode("select")
         logic = self.logic
 
         def work(job):
@@ -664,6 +688,46 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
 
         self._submit("display", _("False RGB ({method})…").format(method=what), work, done)
         return True
+
+    def label_background(self) -> None:
+        """Give the selected class to the pixels on bare glass in the optical image."""
+        from ImzDeskLib.tissue import background_mask
+
+        if not self.has_image():
+            return
+        page = self.labels_page
+        name = page.current_class()
+        image = self.logic.image
+        if name is None:
+            slicer.util.infoDisplay(_("Select the class to give the background first."))
+            return
+        if not image.optical_links:
+            slicer.util.infoDisplay(
+                _("Link an optical image (Optical page) to find the tissue in it.")
+            )
+            return
+        optical, transform = image.optical, image.transform
+        if transform is None:
+            slicer.util.infoDisplay(
+                _("Register the optical image first (Optical page): the tissue is found in it.")
+            )
+            return
+
+        def work(job):
+            job.report(0.0, _("Finding the tissue in the optical image"))
+            return background_mask(optical, transform, image.shape, lambda f: job.report(f))
+
+        def done(mask) -> None:
+            mask = mask & image.mask & image.crop_mask
+            if not mask.any():
+                page.background_hint.text = _("No bare glass found under the image.")
+                return
+            page.label_selected(mask)
+            page.background_hint.text = _("{n} pixels of bare glass labeled {name}.").format(
+                n=int(mask.sum()), name=name
+            )
+
+        self._submit("labels", _("Finding the slide's background…"), work, done)
 
     def set_spectrum_visible(self, on: bool) -> None:
         from ImzDeskWidgets.common import set_setting
@@ -803,7 +867,30 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self._crop_changed()
         self.set_save_state("saved")
 
+    def set_tool_variant(self, tool: str, variant: str) -> None:
+        """Pick a variant of a tool with several (the marquee's or lasso's shape) and use it."""
+        from ImzDeskWidgets.common import set_setting
+
+        self.tool_variants[tool] = variant
+        set_setting(f"{tool.capitalize()}Shape", variant)
+        self.set_tool(tool)
+
+    def cycle_tool_variant(self, tool: str) -> None:
+        """Use the next variant of ``tool`` (Shift+M, Shift+L), as Photoshop does."""
+        from ImzDeskWidgets.shell import TOOL_VARIANTS
+
+        if not self.has_image() or self.mode != "images":
+            return
+        keys = [v[0] for v in TOOL_VARIANTS[tool]]
+        if self.tool == tool:
+            variant = keys[(keys.index(self.tool_variants[tool]) + 1) % len(keys)]
+        else:
+            variant = self.tool_variants[tool]
+        self.set_tool_variant(tool, variant)
+
     def escape(self) -> None:
+        if self.labels_page.cancel_shape():
+            return
         if self.tool == "crop":
             self.logic.cancel_crop()
             self.tool = "navigate"
@@ -812,6 +899,8 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.set_tool("navigate")
 
     def confirm(self) -> None:
+        if self.labels_page.finish_shape():
+            return
         if self.tool == "crop":
             self.set_tool("navigate")
 
@@ -824,6 +913,8 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.labels_page.redo()
 
     def delete_selection(self) -> None:
+        if self.labels_page.undo_shape_point():
+            return
         if self.mode == "modeling":
             self.dashboard.delete_selected()
         elif self.inspector.current == "optical":
@@ -1023,6 +1114,7 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             if event is not None:
                 self.addObserver(seg, event, self._on_labels_changed)
         self._segmentation = seg
+        self.locks_changed()
 
     def _unobserve_segmentation(self) -> None:
         if self._segmentation is not None:
@@ -1033,7 +1125,69 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self._save_labels()
 
     def _on_labels_changed(self, caller=None, event=None) -> None:
+        self._protect_background()
+        self._enforce_locks()
         self.labels_modified()
+
+    def locks_changed(self) -> None:
+        """Classes were locked or unlocked, or another image is shown: remember its labels."""
+        self._locked_before = None
+        self._enforce_locks()
+
+    def reverting_labels(self, revert) -> None:
+        """Run ``revert`` (undo or redo), which may change locked classes' pixels."""
+        self._reverting = True
+        try:
+            revert()
+        finally:
+            self._reverting = False
+        self._locked_before = None
+        self._enforce_locks()
+
+    def _enforce_locks(self) -> None:
+        """Give locked classes back the pixels an edit took from them.
+
+        The label raster is kept after every edit while some class is locked;
+        an edit that changed a locked pixel is corrected at once, before the
+        views are drawn again.
+        """
+        from ImzDeskLib.locks import keep_locked
+
+        if self._enforcing_locks or self._reverting:  # undo rebuilds segments: wait for its end
+            return
+        if self._segmentation is None or not self.has_image():
+            return
+        locked = self.labels_page.locked
+        if not locked:
+            self._locked_before = None
+            return
+        try:
+            labels, _classes = self.logic.labels_from_segmentation()
+        except RuntimeError:  # a segment being rebuilt cannot be exported yet
+            log.debug("labels not readable yet", exc_info=True)
+            return
+        before = self._locked_before
+        if before is not None and before.shape == labels.shape:
+            fixed = keep_locked(before, labels, locked)
+            if fixed is not None:
+                self._enforcing_locks = True
+                try:
+                    self.logic.write_labels(fixed, labels)
+                finally:
+                    self._enforcing_locks = False
+                labels = fixed
+                slicer.util.showStatusMessage(_("Locked classes keep their pixels."), 2000)
+        self._locked_before = labels
+
+    def _protect_background(self) -> None:
+        """Background keeps its name, whatever renamed it (e.g. Slicer's own modules)."""
+        from imzdesk.sidecar import BACKGROUND_NAME
+
+        seg = self._segmentation
+        segment = seg.GetSegment(BACKGROUND_SEGMENT) if seg is not None else None
+        if segment is not None and segment.GetName() != BACKGROUND_NAME:
+            segment.SetName(BACKGROUND_NAME)
+            slicer.util.showStatusMessage(_("Background keeps its name."), 3000)
 
     def labels_modified(self) -> None:
         if not self.has_image():
@@ -1100,7 +1254,7 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.logic.remove_prediction()
             self.logic.set_segmentation_visible(True)
         if self.shell is not None and self.shell.dock is not None:
-            self.shell.dock.visible = self.mode == "images"
+            self.shell.apply_sidebars()
         self.refresh_views(fit=True)
         self.sync()
 
@@ -1629,12 +1783,13 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
         """Label raster and classes for the segments currently in the scene.
 
         Segments created in the editor get a new class id, which they keep
-        until the image is closed. Where segments overlap, the later wins.
+        until the image is closed. Where segments overlap, the later wins;
+        pixels in no segment are unlabeled (255).
         """
-        from imzdesk import LabelClass
+        from imzdesk import UNLABELED, LabelClass
 
         segmentation = self.segmentation_node.GetSegmentation()
-        labels = np.zeros(self.image.shape, np.uint8)
+        labels = np.full(self.image.shape, UNLABELED, np.uint8)
         classes = []
         for sid, cid in self.segment_class_ids():
             segment = segmentation.GetSegment(sid)
@@ -1647,6 +1802,22 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
             if arr is not None:
                 labels[arr[0] > 0] = cid
         return labels, classes
+
+    def write_labels(self, labels: np.ndarray, current: np.ndarray | None = None) -> None:
+        """Make the segments match the label raster ``labels``.
+
+        Only the segments whose pixels differ from ``current`` (by default, the
+        raster of the segments now) are written.
+        """
+        if current is None:
+            current, _classes = self.labels_from_segmentation()
+        for sid, cid in self.segment_class_ids():
+            pixels = labels == cid
+            if np.array_equal(pixels, current == cid):
+                continue
+            slicer.util.updateSegmentBinaryLabelmapFromArray(
+                pixels[None].astype(np.uint8), self.segmentation_node, sid, self.volume_node
+            )
 
     def segment_class_ids(self) -> list[tuple[str, int]]:
         """``(segment id, class id)`` of every segment, in the editor's order.
@@ -1690,6 +1861,8 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
         target = index + delta
         if index < 0 or not 0 <= target < segmentation.GetNumberOfSegments():
             return False
+        if BACKGROUND_SEGMENT in (segment_id, segmentation.GetNthSegmentID(target)):
+            return False  # Background stays first
         segmentation.SetSegmentIndex(segment_id, target)
         if self.workspace is not None:
             settings = self.workspace.settings
@@ -1720,21 +1893,29 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
         return not np.array_equal(labels, self.image.labels)
 
     def save_labels(self) -> None:
-        """Write the label raster and its classes; add new classes to the workspace."""
+        """Write the label raster and the classes it uses (Background always).
+
+        Classes new to the workspace are added to it; renamed or recoloured
+        ones are changed there and in the other images' label files.
+        """
+        from imzdesk import BACKGROUND
+
         labels, classes = self.labels_from_segmentation()
-        self.image.save_labels(labels, classes)
+        used = set(np.unique(labels).tolist()) | {BACKGROUND}
+        self.image.save_labels(labels, [c for c in classes if c.id in used])
         self._labels_cache = (labels, {c.id: c.name for c in classes})
         if self.workspace is not None:
             settings = self.workspace.settings
             by_id = {c.id: c for c in settings.classes}
-            changed = False
-            for c in classes:
-                if by_id.get(c.id) != c:
+            changed = [c for c in classes if c.id in by_id and by_id[c.id] != c]
+            added = [c for c in classes if c.id not in by_id]
+            if changed or added:
+                for c in changed + added:
                     by_id[c.id] = c
-                    changed = True
-            if changed:
                 settings.classes = list(by_id.values())
                 self.workspace.save_settings(settings)
+            if changed:
+                self.workspace.update_image_classes(changed, skip=self.image.path)
 
     def set_segmentation_visible(self, on: bool) -> None:
         """Show or hide the painted labels."""
@@ -1751,7 +1932,7 @@ class ImzDeskLogic(ScriptedLoadableModuleLogic):
         colors.SetTypeToUser()
         colors.SetNumberOfColors(256)
         for i in range(256):
-            colors.SetColor(i, "", 0.0, 0.0, 0.0, 0.0)
+            colors.SetColor(i, "", 0.0, 0.0, 0.0, 0.0)  # 255 (no prediction) stays clear
         for c in self.classes():
             r, g, b = hex_to_rgb(c.color)
             colors.SetColor(c.id, c.name, r, g, b, 1.0)
@@ -1899,11 +2080,12 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         return logic, paths
 
     def test_load_annotate_save(self):
-        from imzdesk import Image, LabelClass
+        from imzdesk import UNLABELED, Image, LabelClass
 
         logic, (path,) = self._workspace()
-        labels = np.zeros((6, 8), np.uint8)
+        labels = np.full((6, 8), UNLABELED, np.uint8)
         labels[1:3, 2:5] = 2
+        labels[0] = 0  # Background
         Image(path).save_labels(labels, [LabelClass(id=2, name="Tumour", color="#FF0000")])
         entries = logic.workspace.scan()
         self.assertEqual([e.id for e in entries], ["cohort0/s0.imzML"])
@@ -1924,10 +2106,12 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
 
         seg = logic.segmentation_node.GetSegmentation()
         names = [seg.GetNthSegment(i).GetName() for i in range(seg.GetNumberOfSegments())]
-        self.assertIn("Tumour", names)  # the image's own class
-        self.assertIn("Background", names)  # workspace default class 1
-        self.assertNotIn("Positive", names)  # workspace class 2 is "Tumour" in this image
+        # Background (0) always, first; Tumour only this image knows so far
+        self.assertEqual(names, ["Background", "Tumour"])
+        self.assertEqual(seg.GetNthSegmentID(0), BACKGROUND_SEGMENT)
         self.assertFalse(logic.has_unsaved_labels())
+        self.assertFalse(logic.move_class(BACKGROUND_SEGMENT, 1))  # Background stays first
+        self.assertFalse(logic.move_class(seg.GetNthSegmentID(1), -1))
 
         sid = seg.AddEmptySegment("", "Necrosis", (0.0, 0.0, 1.0))
         mask = np.zeros((1, 6, 8), np.uint8)
@@ -1939,9 +2123,18 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
 
         saved = Image(path)
         new_id = next(c.id for c in saved.label_classes if c.name == "Necrosis")
+        self.assertEqual(new_id, 1)  # the workspace's first free id
         self.assertTrue((saved.labels[5] == new_id).all())
         self.assertTrue((saved.labels[1:3, 2:5] == 2).all())
-        self.assertIn("Necrosis", [c.name for c in logic.workspace.settings.classes])
+        self.assertTrue((saved.labels[0] == 0).all() and saved.labels[3, 0] == UNLABELED)
+        ws_names = [c.name for c in logic.workspace.settings.classes]
+        self.assertEqual(ws_names, ["Background", "Tumour", "Necrosis"])
+
+        # an empty class is listed by the workspace, not in the image's file
+        seg.AddEmptySegment("", "Stroma", (0.5, 0.5, 0.0))
+        logic.save_labels()
+        self.assertNotIn("Stroma", [c.name for c in Image(path).label_classes])
+        self.assertIn("Stroma", [c.name for c in logic.workspace.settings.classes])
 
         logic.close_image()
         self.assertIsNone(logic.image)
@@ -2055,6 +2248,27 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         self.assertEqual(load_landmarks(logic.image).kind, "affine")
         self.assertIsInstance(logic.image.transform, AffineTransform)
 
+        # landmarks are removed one by one from the table (its right-click menu)
+        from ImzDeskWidgets.optical import OpticalPage
+
+        class Controller:  # the workbench, reduced to its logic
+            def __init__(self, logic):
+                self.logic = logic
+
+            def __getattr__(self, _name):
+                return lambda *args, **kwargs: None
+
+        page = OpticalPage(Controller(logic))
+        page.refresh_table()
+        self.assertEqual(page.table.rowCount, 3)
+        page.remove_pairs({0, 2})  # the last first, so the indices hold
+        kept = logic.optical.landmark_set("affine").landmarks
+        self.assertEqual(len(kept), 1)
+        self.assertEqual((kept[0].msi, kept[0].optical), ((4.0, 2.0), (40.0, 20.0)))
+        page._save_timer.stop()
+        logic.optical.clear()
+        logic.optical.load(data, downsample)  # the stored three again
+
         # a second optical image starts unregistered, without landmarks; switching
         # back brings the first one's registration and landmarks back
         second = path.with_name("s0_ihc.png")
@@ -2080,7 +2294,7 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         from imzdesk import Image
 
         logic, paths = self._workspace(2)
-        labels = np.zeros((6, 8), np.uint8)
+        labels = np.full((6, 8), 255, np.uint8)
         labels[:, :3] = 1
         labels[:, 5:] = 2
         for p in paths:
@@ -2113,7 +2327,7 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
 
     def test_widget(self):
         """Build the workbench, open a workspace and images, and use the main controls."""
-        from imzdesk import Image
+        from imzdesk import Image, LabelClass
 
         _logic, paths = self._workspace(2)
         parent = slicer.qMRMLWidget()
@@ -2153,9 +2367,33 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
             foundation_widgets.ensure_foundation = ensure
         rgb.set_params(rgb.params().model_copy(update={"features": "bins"}))
         self.assertFalse(rgb.bins_box.isHidden())
+        # only the fields of the chosen stages are shown
+        self.assertTrue(rgb.tsne_box.isHidden() and rgb.umap_box.isHidden())
+        self.assertFalse(rgb.clip_box.isHidden())
+        self.assertTrue(rgb.clusters_box.isHidden() and rgb.min_size_box.isHidden())
+        update = {"method": "tsne", "n_components": 2, "clustering": "hdbscan"}
+        rgb.set_params(rgb.params().model_copy(update=update))
+        self.assertEqual(rgb.dims_spin.maximum, 3)
+        self.assertFalse(rgb.tsne_box.isHidden())
+        self.assertFalse(rgb.min_size_box.isHidden())
+        self.assertTrue(rgb.clip_box.isHidden() and rgb.clusters_box.isHidden())
+        self.assertEqual((rgb.params().n_components, rgb.params().clustering), (2, "hdbscan"))
+        # PCA to four dimensions, two k-means clusters: two colours
+        update = {"method": "pca", "n_components": 4, "clustering": "kmeans", "n_clusters": 2}
+        rgb.set_params(rgb.params().model_copy(update=update))
+        self.assertEqual(rgb.params().n_components, 4)
+        self.assertFalse(rgb.clusters_box.isHidden())
         widget.compute_rgb(rgb.params())
         self._wait(widget, lambda: widget.logic.rgb_node is not None)
-        widget.set_display("tic")
+        shown = slicer.util.arrayFromVolume(widget.logic.rgb_node)[0]
+        mask = widget.logic.image.mask
+        self.assertEqual(len({tuple(c) for c in shown[mask]}), 2)
+        rgb.set_params(rgb.params().model_copy(update={"n_components": 3, "clustering": "none"}))
+        widget.compute_rgb(rgb.params())
+        self._wait(widget, lambda: widget.logic.rgb_node is not None)
+        widget.set_display("aggregate")
+        self.assertEqual(widget.display_page.method(), "tic")
+        self.assertFalse(widget.display_page.scalar_box.isHidden())
         widget.set_spectrum_visible(True)
         widget.show_mean_spectrum()
         self._wait(widget, lambda: widget.logic.spectrum.mean is not None)
@@ -2179,32 +2417,112 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         # a click on the plot shows the ion image at that m/z
         widget.show_ion_at(200.0)
         self._wait(widget)
-        self.assertEqual(widget.display_page.mode.value, "ion")
+        self.assertEqual(widget.display_page.mode.value, "select")
+        self.assertEqual(widget.display_page.method(), "ion")
         self.assertEqual(widget.logic.spectrum.marker_mz, 200.0)
-        widget.set_display("tic")
+        widget.set_display("aggregate")
         self.assertIsNone(widget.logic.spectrum.marker_mz)
         widget.set_mean_visible(False)
         self.assertFalse(widget.display_page.mean_button.checked)
         widget.set_tool("navigate")
         self.assertEqual(widget.logic.pixel_value(2, 3), f"TIC {1 + 10 * 2 + 3 + 50:.4g}")
 
-        # without "Overwrite labels" the brush only labels unlabeled pixels; the
-        # eraser always clears (effects are not activated: that needs slice views)
+        # the tools may paint anywhere; class locks are enforced after each edit
         page = widget.labels_page
         page.ensure_editor_node()
         editor_node = page.editor.mrmlSegmentEditorNode()
         everywhere = slicer.vtkMRMLSegmentationNode.EditAllowedEverywhere
-        outside = slicer.vtkMRMLSegmentationNode.EditAllowedOutsideAllSegments
-        page.tool = "brush"
-        page.overwrite_check.checked = False
-        self.assertEqual(editor_node.GetMaskMode(), outside)
-        page.overwrite_check.checked = True
         self.assertEqual(editor_node.GetMaskMode(), everywhere)
-        page.tool = "eraser"
-        page.overwrite_check.checked = False
-        self.assertEqual(editor_node.GetMaskMode(), everywhere)
-        page.overwrite_check.checked = True
-        page.tool = None
+        self.assertEqual(
+            editor_node.GetOverwriteMode(), slicer.vtkMRMLSegmentEditorNode.OverwriteAllSegments
+        )
+
+        # labeling a mask (the slide's background) goes through the wand's apply
+        seg_node = widget.logic.segmentation_node
+        segmentation = seg_node.GetSegmentation()
+        first = segmentation.GetNthSegmentID(0)
+        second = segmentation.AddEmptySegment("", "Second", (0.0, 0.5, 1.0))
+        page.editor.setCurrentSegmentID(first)
+        self.assertEqual(page.current_class(), segmentation.GetSegment(first).GetName())
+        rows = np.zeros((6, 8), bool)
+        rows[2:4] = True
+        self.assertTrue(page.label_selected(rows))
+
+        def labelled(sid):
+            vol = widget.logic.volume_node
+            return slicer.util.arrayFromSegmentBinaryLabelmap(seg_node, sid, vol)[0] > 0
+
+        self.assertTrue(labelled(first)[2:4].all())
+        # a locked class keeps its pixels: painting another class over it, or
+        # removing pixels from it, leaves them alone
+        page.set_locked(first, True)
+        self.assertTrue(page.is_locked(first) and not page.is_locked(second))
+        view = page._table_view
+        column = page.table.model().statusColumn
+        locks = [view.indexWidget(view.model().index(r, column)) for r in range(2)]
+        self.assertEqual([lock.checked for lock in locks], [True, False])
+        page.editor.setCurrentSegmentID(second)
+        more = np.zeros((6, 8), bool)
+        more[3:5] = True
+        page.label_selected(more)
+        self.assertTrue(labelled(first)[3].all() and labelled(second)[4].all())
+        self.assertFalse(labelled(second)[3].any())
+        page.editor.setCurrentSegmentID(first)
+        page.label_selected(rows, remove=True)
+        self.assertTrue(labelled(first)[2:4].all())
+        page.editor.setCurrentSegmentID(second)
+        locks[0].click()  # the row's lock button unlocks it
+        self.assertFalse(page.is_locked(first))
+        page.label_selected(more)
+        self.assertTrue(labelled(second)[3].all() and not labelled(first)[3].any())
+        # undo takes back what was done, even from a class locked since
+        page.set_locked(second, True)
+        page.undo()
+        self.assertTrue(labelled(first)[3].all() and not labelled(second)[3].any())
+        page.set_locked(second, False)
+        segmentation.RemoveSegment(second)
+        page.editor.setCurrentSegmentID(first)
+
+        # marquee and lasso: one effect, the shape picked per tool (driven here without a view)
+        widget.set_tool_variant("marquee", "ellipse")
+        self.assertEqual(widget.tool, "marquee")
+        self.assertEqual(page.editor.activeEffect().parameter("Shape"), "ellipse")
+        widget.cycle_tool_variant("marquee")
+        self.assertEqual(widget.tool_variants["marquee"], "rectangle")
+        self.assertEqual(page.editor.activeEffect().parameter("Shape"), "rectangle")
+        effect = page._selection()
+        effect.active, effect.start, effect.current = "rectangle", (1.2, 0.8), (1.0, 3.4)
+        self.assertTrue(page.finish_shape())
+        self.assertTrue(labelled(first)[1, 1:4].all())
+        self.assertFalse(labelled(first)[1, 0] or labelled(first)[1, 4])
+        widget.set_tool_variant("lasso", "polygon")
+        effect = page._selection()
+        effect.active = "polygon"
+        effect.points = [(4.5, 4.5), (4.5, 7.5), (5.5, 7.5), (5.5, 4.5), (5.0, 4.0)]
+        widget.delete_selection()  # Delete removes the last corner
+        self.assertEqual(len(effect.points), 4)
+        widget.confirm()  # Enter closes the outline
+        self.assertFalse(effect.drawing())
+        self.assertTrue(labelled(first)[5, 5:8].all() and not labelled(first)[5, 4])
+        effect.active, effect.points = "polygon", [(0.5, 0.5), (0.5, 7.5), (5.5, 7.5)]
+        widget.escape()  # Esc drops the shape, the tool stays
+        self.assertFalse(effect.drawing())
+        self.assertEqual(widget.tool, "lasso")
+        self.assertFalse(labelled(first)[1, 6])
+        widget.set_tool("navigate")
+
+        # Background keeps its name and cannot be removed
+        segmentation.GetSegment(BACKGROUND_SEGMENT).SetName("Glass")
+        self.assertEqual(segmentation.GetSegment(BACKGROUND_SEGMENT).GetName(), "Background")
+        confirm, error = slicer.util.confirmOkCancelDisplay, slicer.util.errorDisplay
+        slicer.util.confirmOkCancelDisplay = lambda *a, **k: True
+        slicer.util.errorDisplay = lambda *a, **k: None
+        try:
+            page.editor.setCurrentSegmentID(BACKGROUND_SEGMENT)
+            page._on_remove()
+        finally:
+            slicer.util.confirmOkCancelDisplay, slicer.util.errorDisplay = confirm, error
+        self.assertIsNotNone(segmentation.GetSegment(BACKGROUND_SEGMENT))
 
         # labels and metadata are saved automatically
         node = widget.logic.segmentation_node
@@ -2217,7 +2535,7 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         widget.metadata_page._changed()
         widget.flush_saves()
         saved = Image(paths[0])
-        self.assertTrue((saved.labels[0] > 0).all())
+        self.assertTrue((saved.labels[0] == 0).all())  # the first class is Background
         self.assertEqual(saved.metadata.subject_id, "P9")
         self.assertIsNotNone(widget.logic.class_at(0, 0))
 
@@ -2227,6 +2545,11 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         widget.escape()
         self.assertEqual(widget.tool, "navigate")
         self.assertIsNone(widget.logic.image.crop)
+        ws = widget.logic.workspace  # a new workspace has Background only: add a class
+        settings = ws.settings
+        tumour = LabelClass(id=settings.next_class_id(), name="Tumour")
+        settings.classes = [*settings.classes, tumour]
+        ws.save_settings(settings)
         widget.set_mode("modeling")
         self.assertEqual(widget.inspector.current, "experiment")
         self.assertEqual(widget.setup_page.images.rowCount, 1)
