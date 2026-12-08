@@ -1,5 +1,5 @@
-"""Spectrum plot: the spectra of picked pixels (up to eight, each in its own
-colour with a matching marker on the image) and the mean spectrum.
+"""Spectrum plot: the spectra of the probes (up to eight picked pixels or painted
+regions, each in its own colour, shown on the image) and the mean spectrum.
 
 The plot zooms along m/z only, with the intensity axis fitted to what is visible:
 drag across a range to zoom to it, scroll to zoom at the cursor, drag with the
@@ -219,24 +219,84 @@ class _PlotFilter(qt.QObject):
 
 
 class Probe:
-    """A picked pixel: its spectrum and its marker in the red view."""
+    """A probe: picked pixels (one, or a painted region), the spectrum of the one
+    or the mean spectrum of the region, and how it is shown on the image.
 
-    def __init__(self, y: int, x: int, color: str, number: int) -> None:
-        self.y, self.x = y, x
-        self.spectrum = _Series(_("x {x}, y {y}").format(x=x, y=y), color)
-        self.marker = slicer.mrmlScene.AddNewNodeByClass(
-            "vtkMRMLMarkupsFiducialNode", f"Probe {number}"
-        )
-        self.marker.CreateDefaultDisplayNodes()
-        self.marker.SetLocked(True)
-        self.marker.SetMarkupLabelFormat(str(number))
-        d = self.marker.GetDisplayNode()
-        d.SetSelectedColor(*_rgb(color))
-        d.SetColor(*_rgb(color))
-        style_marker(d, label=False, scale=2.6)
-        red = slice_node_id("Red")
-        if red:
-            d.SetViewNodeIDs([red])
+    Attributes
+    ----------
+    mask : ndarray of bool, shape (h, w)
+        Its pixels, all of them with a spectrum.
+    version : int
+        Increases whenever the pixels change.
+    pending : bool
+        Its mean spectrum is being computed.
+    """
+
+    def __init__(self, mask: np.ndarray, color: str, number: int, segment_id: str) -> None:
+        self.mask = mask
+        self.color = color
+        self.number = number
+        self.segment_id = segment_id
+        self.version = 0
+        self.pending = False
+        self.spectrum = _Series(f"Probe {number}", color)
+        self.marker = None  # numbered point on a single pixel
+
+    @property
+    def size(self) -> int:
+        """Number of pixels."""
+        return int(self.mask.sum())
+
+    @property
+    def y(self) -> int:
+        return int(np.argwhere(self.mask)[0][0]) if self.size == 1 else int(self._centre()[0])
+
+    @property
+    def x(self) -> int:
+        return int(np.argwhere(self.mask)[0][1]) if self.size == 1 else int(self._centre()[1])
+
+    def _centre(self) -> np.ndarray:
+        return np.rint(np.argwhere(self.mask).mean(0))
+
+    @property
+    def name(self) -> str:
+        """``"x 12, y 40"`` for a pixel, ``"240 px"`` for a region."""
+        if self.size == 1:
+            return _("x {x}, y {y}").format(x=self.x, y=self.y)
+        return _("{n} px").format(n=f"{self.size:,}")
+
+    @property
+    def label(self) -> str:
+        """``"3 · x 12, y 40"``: number and name."""
+        return f"{self.number} · {self.name}"
+
+    def show_marker(self, spacing) -> None:
+        """A numbered point on a single pixel (a region shows its outline only)."""
+        from ImzDeskLib.geometry import yx_to_ras
+
+        if self.size != 1:
+            if self.marker is not None:
+                SpectrumView._remove((self.marker,))
+                self.marker = None
+            return
+        if self.marker is None:
+            self.marker = slicer.mrmlScene.AddNewNodeByClass(
+                "vtkMRMLMarkupsFiducialNode", f"Probe {self.number}"
+            )
+            self.marker.SetHideFromEditors(True)
+            self.marker.CreateDefaultDisplayNodes()
+            self.marker.SetLocked(True)
+            self.marker.SetMarkupLabelFormat(str(self.number))
+            d = self.marker.GetDisplayNode()
+            d.SetSelectedColor(*_rgb(self.color))
+            d.SetColor(*_rgb(self.color))
+            style_marker(d, label=False, scale=2.6)
+            red = slice_node_id("Red")
+            if red:
+                d.SetViewNodeIDs([red])
+        self.marker.RemoveAllControlPoints()
+        r, a, _1 = yx_to_ras(spacing) @ [self.y, self.x, 1]
+        self.marker.AddControlPoint(r, a, 0)
 
     def nodes(self):
         return (self.marker, *self.spectrum.nodes())
@@ -267,10 +327,13 @@ class SpectrumView:
         self.header = None  # SpectrumHeader placed above the plot
         self.on_pick = None  # callable(mz): a click on the plot
         self.on_change = None  # callable(): what the plot shows changed
+        self.submit = None  # callable(kind, label, work, done): runs work in the background
+        self.segmentation = None  # the probes' regions on the image (never saved)
+        self.selected: Probe | None = None  # the probe Ctrl-strokes grow
 
     @property
     def pixel(self) -> tuple[int, int] | None:
-        """The most recently picked pixel ``(y, x)``."""
+        """The pixel ``(y, x)`` of the most recent probe (the centre of a region)."""
         return (self.probes[-1].y, self.probes[-1].x) if self.probes else None
 
     @property
@@ -289,7 +352,9 @@ class SpectrumView:
     def _update_title(self) -> None:
         empty = not self.probes and self.mean is None
         self.chart.SetTitle(
-            _("Pick the Probe tool (P) and click a pixel to plot its spectrum") if empty else ""
+            _("Pick the Probe tool (P), then click a pixel or paint a region to plot spectra")
+            if empty
+            else ""
         )
         self.chart.SetTitleVisibility(empty)
         self.chart.SetLegendVisibility(not empty)
@@ -465,52 +530,193 @@ class SpectrumView:
         for series in (self.mean, self.placeholder, self.marker):
             if series is not None:
                 self._remove(series.nodes())
-        self._remove((self.chart, self.point))
+        self._remove((self.chart, self.point, self.segmentation))
         self.forget()
 
     def forget(self) -> None:
         """Drop node references (after a scene close)."""
         self.chart = self.point = self.mean = self.placeholder = self.marker = None
+        self.segmentation = self.selected = None
         self.marker_mz = None
         self.probes = []
         self._number = 0
         self.zoom = None
 
     def clear_probes(self) -> None:
-        """Remove the picked pixels (the mean spectrum stays)."""
-        for p in self.probes:
-            self._remove(p.nodes())
-        self.probes = []
+        """Remove every probe (the mean spectrum stays)."""
+        for p in list(self.probes):
+            self._drop(p)
         self._number = 0
+        self._probes_changed()
+
+    def remove_probe(self, probe: Probe) -> None:
+        """Remove one probe."""
+        if probe in self.probes:
+            self._drop(probe)
+            self._probes_changed()
+
+    def select(self, probe: Probe | None) -> None:
+        """Make ``probe`` the one Ctrl-strokes add to."""
+        self.selected = probe if probe in self.probes else None
+
+    def _drop(self, probe: Probe) -> None:
+        self._remove(probe.nodes())
+        self.probes.remove(probe)
+        if self.segmentation is not None and slicer.mrmlScene.IsNodePresent(self.segmentation):
+            self.segmentation.GetSegmentation().RemoveSegment(probe.segment_id)
+        if self.selected is probe:
+            self.selected = None
+
+    def _probes_changed(self) -> None:
+        if self.selected is None and self.probes:
+            self.selected = self.probes[-1]
         if self.chart is not None:
             self._sync_chart()
+        self._changed()
+
+    # -- probe regions on the image --------------------------------------------------------
+    PREVIEW = "imzDesk_stroke"
+
+    def _ensure_segmentation(self):
+        logic = self.logic
+        node = self.segmentation
+        if node is None or not slicer.mrmlScene.IsNodePresent(node):
+            node = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode", "imzDesk probes")
+            node.SetHideFromEditors(True)
+            node.SetSaveWithScene(False)
+            node.CreateDefaultDisplayNodes()
+            d = node.GetDisplayNode()
+            d.SetOpacity2DFill(0.35)
+            d.SetOpacity2DOutline(1.0)
+            d.SetSliceIntersectionThickness(2)
+            red = slice_node_id("Red")
+            if red:
+                d.SetViewNodeIDs([red])
+            self.segmentation = node
+        if logic.volume_node is not None:
+            node.SetReferenceImageGeometryParameterFromVolumeNode(logic.volume_node)
+        return node
+
+    def _paint_segment(self, sid: str, mask: np.ndarray, color: str, name: str) -> None:
+        node = self._ensure_segmentation()
+        segmentation = node.GetSegmentation()
+        if segmentation.GetSegment(sid) is None:
+            segmentation.AddEmptySegment(sid, name, _rgb(color))
+        else:
+            segment = segmentation.GetSegment(sid)
+            segment.SetColor(*_rgb(color))
+            segment.SetName(name)
+        slicer.util.updateSegmentBinaryLabelmapFromArray(
+            mask[np.newaxis].astype(np.uint8), node, sid, self.logic.volume_node
+        )
+
+    def stroke_color(self, mode: str) -> str:
+        """Colour of the probe a stroke in ``mode`` (see :meth:`add_region`) paints."""
+        if mode == "grow" and self.selected in self.probes:
+            return self.selected.color
+        if mode == "replace":
+            return SERIES[0]
+        used = {p.spectrum.color for p in self.probes[-(MAX_PROBES - 1) :]}
+        return next(c for c in SERIES if c not in used)
+
+    def preview(self, mask: np.ndarray | None, color: str = SERIES[0]) -> None:
+        """Show the stroke being painted (``None`` takes it away)."""
+        if mask is None:
+            if self.segmentation is not None and slicer.mrmlScene.IsNodePresent(self.segmentation):
+                self.segmentation.GetSegmentation().RemoveSegment(self.PREVIEW)
+            return
+        if self.logic.image is not None and self.logic.volume_node is not None:
+            self._paint_segment(self.PREVIEW, mask, color, _("Stroke"))
 
     # -- content ---------------------------------------------------------------------------
     def show_pixel(self, y: int, x: int, add: bool = False) -> None:
-        """Plot the spectrum of pixel ``(y, x)``; ``add`` keeps the other picked pixels."""
-        from ImzDeskLib.geometry import spacing_mm, yx_to_ras
-
+        """Probe pixel ``(y, x)``; ``add`` keeps the other probes."""
         image = self.logic.image
         if image is None:
             return
-        if any((p.y, p.x) == (y, x) for p in self.probes) and (add or len(self.probes) == 1):
+        if any(p.size == 1 and (p.y, p.x) == (y, x) for p in self.probes) and (
+            add or len(self.probes) == 1
+        ):
             return
-        if not add:
-            for p in self.probes:
-                self._remove(p.nodes())
-            self.probes = []
-        elif len(self.probes) >= MAX_PROBES:
-            self._remove(self.probes.pop(0).nodes())
-        used = {p.spectrum.color for p in self.probes}
-        color = next(c for c in SERIES if c not in used)
-        self._number += 1
-        probe = Probe(y, x, color, self._number)
-        mz, intensity = image.spectrum(y, x)
-        probe.spectrum.set(mz, intensity, image.spectrum_type, self.normalization)
-        r, a, _1 = yx_to_ras(spacing_mm(image.mpp)) @ [y, x, 1]
-        probe.marker.AddControlPoint(r, a, 0)
-        self.probes.append(probe)
-        self._sync_chart()
+        mask = np.zeros(image.shape, bool)
+        mask[y, x] = True
+        self.add_region(mask, "add" if add else "replace")
+
+    def add_region(self, mask: np.ndarray, mode: str = "replace") -> Probe | None:
+        """Probe the pixels of ``mask`` (``(h, w)`` bool) that have a spectrum.
+
+        ``mode`` is ``"replace"`` (a new probe, the others go), ``"add"`` (a new
+        probe; the oldest goes when there are eight) or ``"grow"`` (the pixels
+        join the selected probe). Returns the probe, or ``None`` if no pixel of
+        ``mask`` has a spectrum.
+        """
+        image = self.logic.image
+        if image is None:
+            return None
+        mask = np.asarray(mask, bool) & image.mask
+        if not mask.any():
+            return None
+        target = self.selected if mode == "grow" and self.selected in self.probes else None
+        if target is not None:
+            if not (mask & ~target.mask).any():
+                return target
+            target.mask = target.mask | mask
+            target.version += 1
+        else:
+            color = self.stroke_color("replace" if mode == "replace" else "add")
+            if mode == "replace":
+                for p in list(self.probes):
+                    self._drop(p)
+            elif len(self.probes) >= MAX_PROBES:
+                self._drop(self.probes[0])
+            self._number += 1
+            target = Probe(mask, color, self._number, f"imzDesk_probe_{self._number}")
+            self.probes.append(target)
+        self.selected = target
+        self._paint_segment(target.segment_id, target.mask, target.color, target.label)
+        target.show_marker(self.logic.spacing_mm(image.mpp))
+        self._compute(target)
+        self._probes_changed()
+        return target
+
+    SYNC_SPECTRA = 256
+    """Regions up to this many pixels are averaged at once, larger ones in the background."""
+
+    def _compute(self, probe: Probe) -> None:
+        """Plot the probe's spectrum, or its mean spectrum."""
+        from ImzDeskLib.probing import region_indices
+
+        image = self.logic.image
+        probe.spectrum.series.SetName(probe.label)
+        if probe.size == 1:
+            mz, intensity = image.spectrum(probe.y, probe.x)
+            probe.spectrum.set(mz, intensity, image.spectrum_type, self.normalization)
+            probe.pending = False
+            return
+        indices = region_indices(image, probe.mask)
+        kind = image.spectrum_type
+        if indices.size <= self.SYNC_SPECTRA or self.submit is None:
+            mz, intensity = image.mean_spectrum(indices=indices)
+            probe.spectrum.set(mz, intensity, kind, self.normalization)
+            probe.pending = False
+            return
+        probe.pending = True
+        probe.spectrum.set([], [], kind)  # nothing to draw until the mean is in
+        version = probe.version
+
+        def work(job):
+            return image.mean_spectrum(
+                indices=indices, progress=lambda f: job.report(f, _("Probe spectrum"))
+            )
+
+        def done(result) -> None:
+            if probe not in self.probes or probe.version != version:
+                return
+            probe.spectrum.set(*result, kind, self.normalization)
+            probe.pending = False
+            self._probes_changed()
+
+        self.submit(f"probe-{probe.segment_id}", _("Probe spectrum…"), work, done)
 
     def show_mean(self, mz: np.ndarray, intensity: np.ndarray) -> None:
         """Plot the mean spectrum (behind the picked pixels)."""
@@ -557,12 +763,6 @@ class SpectrumView:
     def _changed(self) -> None:
         if self.on_change is not None:
             self.on_change()
-
-    def set_markers_visible(self, on: bool) -> None:
-        for p in self.probes:
-            d = p.marker.GetDisplayNode()
-            if d is not None:
-                d.SetVisibility(on)
 
 
 NORMALIZATION_LABELS = {"tic": "TIC", "rms": "RMS", "max": "Max"}
@@ -626,7 +826,7 @@ class SpectrumHeader(qt.QWidget):
         self.mean_button.toolButtonStyle = qt.Qt.ToolButtonTextBesideIcon
         self.mean_button.connect("toggled(bool)", lambda on: self.c.set_mean_visible(on))
         lay.addWidget(self.mean_button)
-        self.clear_button = flat_button("eraser", _("Clear the picked pixels"))
+        self.clear_button = flat_button("eraser", _("Remove every probe"))
         self.clear_button.connect("clicked()", lambda: self.c.clear_probes())
         lay.addWidget(self.clear_button)
         self.zoom_button = flat_button("maximize", _("Show the whole spectrum (double-click)"))

@@ -27,7 +27,10 @@ TOOLS = [
         _("Probe spectra"),
         "crosshair",
         "P",
-        _("Click a pixel to plot its spectrum; Shift-click to compare up to eight"),
+        _(
+            "Click a pixel or paint a region to plot its spectrum; Shift adds another probe, "
+            "Ctrl adds to the selected one"
+        ),
     ),
     (
         "crop",
@@ -562,8 +565,8 @@ class Shell:
             ("Ctrl+Z", c.undo),
             ("Ctrl+Shift+Z", c.redo),
             ("Ctrl+Y", c.redo),
-            ("[", lambda: c.labels_page.change_brush(-1)),
-            ("]", lambda: c.labels_page.change_brush(1)),
+            ("[", lambda: c.change_brush(-1)),
+            ("]", lambda: c.change_brush(1)),
             ("Alt+Up", lambda: c.labels_page.move_class(-1)),
             ("Alt+Down", lambda: c.labels_page.move_class(1)),
             ("Delete", c.delete_selection),

@@ -35,6 +35,26 @@ def _edges_key(edges: np.ndarray) -> list:
     return [float(edges[0]), float(edges[-1]), int(edges.size)]
 
 
+def _binned_path(cache: ImageCache, edges: np.ndarray):
+    return cache.path(f"binned-{_digest(_edges_key(edges))}", "npy")
+
+
+def cached_binned(
+    image: Image,
+    cache: ImageCache,
+    width: float = 1.0,
+    mz_range: tuple[float, float] | None = None,
+) -> np.ndarray | None:
+    """The binned spectra of :func:`binned` if they are cached already, else ``None``."""
+    path = _binned_path(cache, image.bin_edges(width, mz_range))
+    if path.exists():
+        try:
+            return np.load(path, mmap_mode="r")
+        except Exception:
+            log.warning("ignoring unreadable cache entry %s", path)
+    return None
+
+
 def binned(
     image: Image,
     cache: ImageCache,
@@ -49,14 +69,11 @@ def binned(
     numpy.memmap of float32, shape (n_spectra, n_bins)
         Read-only.
     """
+    found = cached_binned(image, cache, width, mz_range)
+    if found is not None:
+        return found
     edges = image.bin_edges(width, mz_range)
-    name = f"binned-{_digest(_edges_key(edges))}"
-    path = cache.path(name, "npy")
-    if path.exists():
-        try:
-            return np.load(path, mmap_mode="r")
-        except Exception:
-            log.warning("ignoring unreadable cache entry %s", path)
+    path = _binned_path(cache, edges)
     shape = (image.n_spectra, edges.size - 1)
 
     def write(tmp) -> None:

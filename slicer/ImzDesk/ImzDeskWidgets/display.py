@@ -1,5 +1,5 @@
 """Inspector page "Display": image facts, rendering (aggregative, selective,
-false RGB), spectrum and crop."""
+false RGB) and crop."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from slicer.i18n import tr as _
 from .common import colormap_lut, double_spin
 from .inspector import Page
 from .rgb import RgbPanel
-from .style import Segmented, button, colormap_icon, flat_button, form, hint, muted, section
+from .style import Segmented, button, colormap_icon, form, muted, section
 
 COLORMAPS = ["Inferno", "Viridis", "Magma", "Plasma", "Cividis", "Grey", "Iron", "Rainbow"]
 
@@ -26,7 +26,7 @@ class DisplayPage(Page):
 
     def __init__(self, controller) -> None:
         Page.__init__(
-            self, "display", _("Display"), "palette", _("Display (image, rendering, spectrum)")
+            self, "display", _("Display"), "palette", _("Display (image, rendering, crop)")
         )
         self.c = controller
         b = self.body
@@ -130,26 +130,6 @@ class DisplayPage(Page):
         self.rgb = RgbPanel(rl, self.c.compute_rgb)
         b.addWidget(self.rgb_box)
 
-        # spectrum -------------------------------------------------------------------------
-        self.clear_probes_button = flat_button("x", _("Remove the picked pixels"))
-        b.addWidget(section(_("Spectrum"), self.clear_probes_button))
-        row = qt.QHBoxLayout()
-        self.spectrum_button = button(_("Show plot"), "chart-line", _("Show the spectrum plot (S)"))
-        self.spectrum_button.checkable = True
-        self.mean_button = button(_("Mean spectrum"), "sigma", _("Plot the mean of every spectrum"))
-        self.mean_button.checkable = True
-        row.addWidget(self.spectrum_button)
-        row.addWidget(self.mean_button)
-        b.addLayout(row)
-        b.addWidget(
-            hint(
-                _(
-                    "With the Probe tool (P), click a pixel to plot its spectrum; "
-                    "Shift-click to compare up to eight. Click the plot for an ion image."
-                )
-            )
-        )
-
         # crop -----------------------------------------------------------------------------
         b.addWidget(section(_("Crop")))
         self.crop_label = muted("")
@@ -168,9 +148,6 @@ class DisplayPage(Page):
         self.contrast.connect("valuesChanged(double,double)", self._on_contrast)
         self.ion_mz.connect("valueChanged(double)", self._on_ion_changed)
         self.ion_tol.connect("valueChanged(double)", self._on_ion_changed)
-        self.spectrum_button.connect("toggled(bool)", self.c.set_spectrum_visible)
-        self.mean_button.connect("toggled(bool)", self.c.set_mean_visible)
-        self.clear_probes_button.connect("clicked()", self.c.clear_probes)
         self.crop_button.connect("clicked()", lambda: self.c.set_tool("crop"))
         self.crop_reset.connect("clicked()", self.c.reset_crop)
         self._contrast_timer = qt.QTimer()
@@ -226,11 +203,8 @@ class DisplayPage(Page):
             self.contrast,
             self.ion_box,
             self.rgb_box,
-            self.spectrum_button,
-            self.mean_button,
             self.crop_button,
             self.crop_reset,
-            self.clear_probes_button,
         ):
             w.enabled = has
         if not has:

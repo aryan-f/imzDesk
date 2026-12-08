@@ -83,18 +83,45 @@ def _intersection_widget(slice_widget):
     return dm.GetSliceIntersectionWidget() if dm is not None else None
 
 
-def _bind_drag(iw, press_event, state=None, start=None, end=None) -> None:
-    """Make a plain drag with ``press_event``'s button do ``state`` (``None``: nothing).
+def _bind_drag(
+    iw, press_event, state=None, start=None, end=None, modifier=vtk.vtkEvent.NoModifier
+) -> None:
+    """Make a drag with ``press_event``'s button and ``modifier`` do ``state``
+    (``None``: nothing).
 
     VTK appends translations and uses the first that matches, so the old one is
     removed first."""
-    iw.SetEventTranslation(
-        iw.WidgetStateIdle, press_event, vtk.vtkEvent.NoModifier, iw.WidgetEventNone
-    )
+    iw.SetEventTranslation(iw.WidgetStateIdle, press_event, modifier, iw.WidgetEventNone)
     if state is not None:
         iw.SetEventTranslationClickAndDrag(
-            iw.WidgetStateIdle, press_event, vtk.vtkEvent.NoModifier, state, start, end
+            iw.WidgetStateIdle, press_event, modifier, state, start, end
         )
+
+
+def _bind_modified_left(iw, free: bool) -> None:
+    """Shift- and Ctrl-left-drag: Slicer's (pan, blend the layers), or nothing so a
+    tool can use the modifiers."""
+    press = vtk.vtkCommand.LeftButtonPressEvent
+    if free:
+        for modifier in (vtk.vtkEvent.ShiftModifier, vtk.vtkEvent.ControlModifier):
+            _bind_drag(iw, press, modifier=modifier)
+        return
+    _bind_drag(
+        iw,
+        press,
+        iw.WidgetStateTranslateSlice,
+        iw.WidgetEventTranslateSliceStart,
+        iw.WidgetEventTranslateSliceEnd,
+        vtk.vtkEvent.ShiftModifier,
+    )
+    _bind_drag(
+        iw,
+        press,
+        iw.WidgetStateBlend,
+        iw.WidgetEventBlendStart,
+        iw.WidgetEventBlendEnd,
+        vtk.vtkEvent.ControlModifier,
+    )
 
 
 def _bind_pan(iw, press_event) -> None:
@@ -124,6 +151,8 @@ class ViewInteraction:
         self.on_resize = on_resize
         self.autofit: set[str] = set()
         self.click_enabled = True
+        self.left_pans = True  # left-drag pans the view (else a tool paints with it)
+        self._modifiers_free: dict[str, bool] = {}
         self._configured: dict[str, object] = {}
         self._observers: list[tuple[object, int]] = []
         self._filters: list[tuple[object, object]] = []
@@ -147,6 +176,7 @@ class ViewInteraction:
                 continue
             self._configure_view(name, widget)
             self._configured[name] = widget
+            self._modifiers_free[name] = False
         for i in range(lm.plotViewCount):
             pw = lm.plotWidget(i)
             if pw is not None:
@@ -219,6 +249,7 @@ class ViewInteraction:
                 iw = _intersection_widget(widget)
                 if iw is not None:
                     _bind_drag(iw, vtk.vtkCommand.LeftButtonPressEvent)
+                    _bind_modified_left(iw, False)
                     _bind_drag(  # Slicer's own right-drag: zoom
                         iw,
                         vtk.vtkCommand.RightButtonPressEvent,
@@ -234,6 +265,7 @@ class ViewInteraction:
             except (AttributeError, ValueError):
                 pass
         self._configured = {}
+        self._modifiers_free = {}
         if lm is not None:
             for i in range(lm.plotViewCount):
                 lm.plotWidget(i).plotController().setVisible(True)
@@ -246,9 +278,11 @@ class ViewInteraction:
             self._crosshair.RemoveObserver(self._crosshair_tag)
         self._crosshair = self._crosshair_tag = None
 
-    def set_pan(self, on: bool) -> None:
-        """Left-drag pans (``True``) or is left to the active effect, e.g. painting.
-        Right-drag always pans."""
+    def set_pan(self, on: bool, free_modifiers: bool = False) -> None:
+        """Left-drag pans (``True``) or is left to the active tool, e.g. painting.
+        Right-drag always pans. ``free_modifiers`` also leaves Shift- and
+        Ctrl-left-drag to the tool."""
+        self.left_pans = on
         lm = slicer.app.layoutManager()
         for name in self._configured:
             widget = lm.sliceWidget(name) if lm is not None else None
@@ -259,6 +293,9 @@ class ViewInteraction:
                 _bind_pan(iw, vtk.vtkCommand.LeftButtonPressEvent)
             else:
                 _bind_drag(iw, vtk.vtkCommand.LeftButtonPressEvent)
+            if free_modifiers != self._modifiers_free.get(name, False):
+                _bind_modified_left(iw, free_modifiers)
+                self._modifiers_free[name] = free_modifiers
 
     # -- clicks ------------------------------------------------------------------------------
     def _on_mouse(self, name: str, inter, event: str) -> None:
@@ -279,7 +316,8 @@ class ViewInteraction:
             return
         px, py, t = press
         if abs(x - px) > CLICK_SLOP or abs(y - py) > CLICK_SLOP:
-            self.user_moved(name)
+            if self.left_pans:
+                self.user_moved(name)
             return
         if not self.click_enabled or self.on_click is None or time.monotonic() - t > CLICK_TIME:
             return

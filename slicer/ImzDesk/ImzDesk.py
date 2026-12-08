@@ -118,7 +118,7 @@ class ImzDesk(ScriptedLoadableModule):
 # Widget
 #
 
-IMAGE_PAGES = ["display", "labels", "optical", "metadata"]
+IMAGE_PAGES = ["display", "probing", "labels", "optical", "metadata"]
 PAINT_TOOLS = ("marquee", "lasso", "wand", "brush", "eraser")
 DOCS_URL = "https://aryan-f.github.io/imzDesk/workbench/"
 SHORTCUTS = [
@@ -126,7 +126,7 @@ SHORTCUTS = [
         _("Tools"),
         [
             ("V", _("Navigate: drag to pan, scroll to zoom")),
-            ("P", _("Probe: click a pixel for its spectrum, Shift-click to compare")),
+            ("P", _("Probe: click a pixel or paint a region; Shift adds a probe, Ctrl grows one")),
             ("C", _("Crop")),
             ("M / Shift+M", _("Marquee / next marquee (rectangular, elliptical)")),
             ("L / Shift+L", _("Lasso / next lasso (freehand, polygonal, magnetic)")),
@@ -189,6 +189,7 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.browser = None
         self.inspector = None
         self.display_page = self.labels_page = self.optical_page = None
+        self.probing_page = self.probe_brush = None
         self.spectrum_header = None
         self.metadata_page = self.setup_page = self.dashboard = None
         self.interaction = None
@@ -273,6 +274,7 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         from ImzDeskWidgets.metadata import MetadataPage
         from ImzDeskWidgets.modeling import Dashboard, ModelingSetupPage
         from ImzDeskWidgets.optical import OpticalPage
+        from ImzDeskWidgets.probing import ProbeBrush, ProbingPage
         from ImzDeskWidgets.shell import Shell
         from ImzDeskWidgets.style import stylesheet
         from ImzDeskWidgets.viewer import ViewInteraction
@@ -307,8 +309,11 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.browser.styleSheet = css
         self.inspector = Inspector()
         self.inspector.styleSheet = css
+        self.probe_brush = ProbeBrush(self)
         self.display_page = self.inspector.add(DisplayPage(self))
-        # in the order of the work: render the image, register the optical image, annotate
+        # in the order of the work: render and probe the image, register the optical
+        # image, annotate
+        self.probing_page = self.inspector.add(ProbingPage(self))
         self.optical_page = self.inspector.add(OpticalPage(self))
         self.labels_page = self.inspector.add(LabelsPage(self))
         self.metadata_page = self.inspector.add(MetadataPage(self))
@@ -328,6 +333,7 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         spectrum.header = self.spectrum_header
         spectrum.on_pick = self.show_ion_at
         spectrum.on_change = self._sync_spectrum_controls
+        spectrum.submit = self._submit
         self.display_page.fill_colormaps()
         self.display_page.set_colormap(self.colormap)
         self.optical_page.opacity.value = self.opacity
@@ -359,6 +365,8 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.shell.exit()
         if self.interaction is not None:
             self.interaction.restore()
+        if self.probe_brush is not None:
+            self.probe_brush.uninstall()
 
     def enter(self) -> None:
         if self.shell is None:
@@ -374,6 +382,7 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.flush_saves()
         self.set_tool("navigate")
         self.interaction.restore()
+        self.probe_brush.uninstall()
         self.shell.exit()
 
     def leave(self) -> None:
@@ -585,6 +594,8 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         image = self.logic.image if self.logic else None
         entry = self.logic.entry if self.logic else None
         self.display_page.update_image(image, entry)
+        self.probing_page.update_image(image)
+        self._sync_spectrum_controls()  # the probes went with the previous image
         ws = self.logic.workspace if self.logic else None
         self.metadata_page.load(image, ws.settings.metadata_fields if (ws and image) else [])
         self.optical_page.update()
@@ -794,15 +805,97 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         shown = spectrum.mean_shown
         if self.spectrum_header is not None:
             self.spectrum_header.sync(spectrum.normalization, shown)
-        if self.display_page is not None:
-            b = self.display_page.mean_button
+        if self.probing_page is not None:
+            b = self.probing_page.mean_button
             b.blockSignals(True)
             b.checked = shown
             b.blockSignals(False)
+            self.probing_page.update_probes(spectrum.probes, spectrum.selected)
 
+    # -- probes ----------------------------------------------------------------------------
     def clear_probes(self) -> None:
         if self.logic is not None:
             self.logic.spectrum.clear_probes()
+
+    def remove_probe(self, probe) -> None:
+        if self.logic is not None:
+            self.logic.spectrum.remove_probe(probe)
+
+    def select_probe(self, probe) -> None:
+        if self.logic is not None:
+            self.logic.spectrum.select(probe)
+
+    def set_probe_brush(self, diameter: int) -> None:
+        if self.probe_brush is not None:
+            self.probe_brush.set_diameter(diameter)
+
+    def change_brush(self, delta: int) -> None:
+        """[ and ]: the size of the brush of the tool in use."""
+        if self.tool == "probe":
+            self.probing_page.change_brush(delta)
+        else:
+            self.labels_page.change_brush(delta)
+
+    def add_probe_region(self, mask, mode: str = "replace") -> None:
+        """Probe the pixels of ``mask`` (a stroke of the probe brush); see
+        :meth:`ImzDeskWidgets.spectrum.SpectrumView.add_region`."""
+        if not self.has_image():
+            return
+        try:
+            probe = self.logic.spectrum.add_region(mask, mode)
+        except Exception as exc:
+            log.exception("probe failed")
+            slicer.util.errorDisplay(_("Could not read the spectra: {error}").format(error=exc))
+            return
+        if probe is None:
+            slicer.util.showStatusMessage(_("No spectrum under the brush."), 2000)
+            return
+        if not self.spectrum_visible:
+            self.set_spectrum_visible(True)
+
+    def compare_probes(self) -> None:
+        """Compare probes A and B of the Probing page, bin by bin, in the background."""
+        from ImzDeskLib.features import cached_binned
+        from ImzDeskLib.probing import binned_rows, compare, region_indices, sample
+
+        if not self.has_image():
+            return
+        page = self.probing_page
+        chosen = page.comparison()
+        if chosen is None:
+            return
+        a, b, width, normalization = chosen
+        if a is b:
+            slicer.util.errorDisplay(_("Pick two different probes to compare."))
+            return
+        logic = self.logic
+        image, cache = logic.image, logic.cache
+        ia = sample(region_indices(image, a.mask), seed=1)
+        ib = sample(region_indices(image, b.mask), seed=2)
+
+        def work(job):
+            cached = cached_binned(image, cache, width) if cache is not None else None
+            edges = image.bin_edges(width)
+            rows = []
+            for k, idx in enumerate((ia, ib)):
+                rows.append(
+                    binned_rows(
+                        image,
+                        idx,
+                        width,
+                        cached,
+                        lambda f, k=k: job.report((k + f) / 2.2, _("Comparing probes")),
+                    )
+                )
+            job.report(0.95, _("Comparing probes"))
+            return compare(rows[0], rows[1], (edges[:-1] + edges[1:]) / 2, normalization)
+
+        def done(volcano) -> None:
+            page.set_busy(False)
+            page.show_result(volcano, a, b, width)
+
+        page.set_busy(True)
+        self._submit("compare", _("Comparing probes…"), work, done)
 
     # -- tools -----------------------------------------------------------------------------
     def set_tool(self, tool: str) -> None:
@@ -826,16 +919,20 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         elif tool == "crop" and previous != "crop":
             self.logic.edit_crop()
             self.inspector.show_page("display")
-        elif tool == "probe" and not self.spectrum_visible:
-            self.set_spectrum_visible(True)
+        elif tool == "probe":
+            self.inspector.show_page("probing")
+            if not self.spectrum_visible:
+                self.set_spectrum_visible(True)
         elif tool == "landmark":
             if self.layout_mode != "split":
                 self.set_layout_mode("split")
             self.inspector.show_page("optical")
         self.optical_page.set_placing(tool == "landmark")
         if self.interaction is not None:
-            self.interaction.set_pan(tool not in PAINT_TOOLS)
-            self.interaction.click_enabled = tool in ("probe", "landmark")
+            painting = tool in PAINT_TOOLS or tool == "probe"
+            self.interaction.set_pan(not painting, free_modifiers=tool == "probe")
+            self.interaction.click_enabled = tool == "landmark"
+        self.probe_brush.set_active(tool == "probe")
         self.sync()
 
     def _finish_crop(self, apply: bool) -> None:
@@ -919,6 +1016,8 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.dashboard.delete_selected()
         elif self.inspector.current == "optical":
             self.optical_page.remove_selected_pair()
+        elif self.inspector.current == "probing":
+            self.probing_page.remove_selected()
 
     # -- views -----------------------------------------------------------------------------
     def effective_layout(self) -> str:
@@ -1048,22 +1147,6 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             return
         if self.tool == "landmark":
             self.logic.optical.add_point(view, ras)
-            return
-        if self.tool != "probe" or view != "Red":
-            return
-        yx = self.logic.ras_to_pixel(ras)
-        if yx is None:
-            return
-        if not self.logic.image.mask[yx]:
-            slicer.util.showStatusMessage(_("No spectrum at this pixel."), 2000)
-            return
-        if not self.spectrum_visible:
-            self.set_spectrum_visible(True)
-        try:
-            self.logic.spectrum.show_pixel(*yx, add=shift)
-        except Exception as exc:
-            log.exception("spectrum failed")
-            slicer.util.errorDisplay(_("Could not read the spectrum: {error}").format(error=exc))
 
     def _on_cursor(self, view, ras) -> None:
         if self.shell is None:
@@ -1325,7 +1408,7 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if self.shell is not None and self.shell.toolbar is not None:
             self.shell.toolbar.sync()
         if self.display_page is not None:
-            b = self.display_page.spectrum_button
+            b = self.probing_page.spectrum_button
             b.blockSignals(True)
             b.checked = self.spectrum_visible
             b.blockSignals(False)
@@ -2325,6 +2408,50 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
                 return
         self.fail("timed out waiting for background jobs")
 
+    @staticmethod
+    def _stroke(widget, pixels, shift=False, ctrl=False) -> None:
+        """Drag the probe brush over ``pixels`` ``(y, x)``: through the MSI view's
+        events when there is one, else in pixel coordinates."""
+        from ImzDeskLib.geometry import spacing_mm, yx_to_ras
+
+        brush = widget.probe_brush
+        lm = slicer.app.layoutManager()
+        red = lm.sliceWidget("Red") if lm is not None else None
+        if red is None:
+            mode = "grow" if ctrl else "add" if shift else "replace"
+            brush.begin(pixels[0], mode)
+            for yx in pixels[1:]:
+                brush.extend(yx)
+            brush.end()
+            slicer.app.processEvents()
+            return
+        to_xy = vtk.vtkMatrix4x4()
+        to_xy.DeepCopy(red.mrmlSliceNode().GetXYToRAS())
+        to_xy.Invert()
+        spacing = spacing_mm(widget.logic.image.mpp)
+
+        class Interactor:
+            position = (0, 0)
+
+            def GetEventPosition(self):
+                return self.position
+
+            def GetShiftKey(self):
+                return shift
+
+            def GetControlKey(self):
+                return ctrl
+
+        iren = Interactor()
+        for i, (y, x) in enumerate(pixels):
+            r, a, _1 = yx_to_ras(spacing) @ [y, x, 1]
+            px, py = to_xy.MultiplyPoint((r, a, 0, 1))[:2]
+            iren.position = (round(px), round(py))
+            event = "LeftButtonPressEvent" if i == 0 else "MouseMoveEvent"
+            brush._on_event(red, iren, event)
+        brush._on_event(red, iren, "LeftButtonReleaseEvent")
+        slicer.app.processEvents()
+
     def test_widget(self):
         """Build the workbench, open a workspace and images, and use the main controls."""
         from imzdesk import Image, LabelClass
@@ -2403,11 +2530,58 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         widget._on_click("Red", (r, a, 0.0), False)  # navigate: clicks do not probe
         self.assertEqual(widget.logic.spectrum.probes, [])
         widget.set_tool("probe")
-        widget._on_click("Red", (r, a, 0.0), False)
-        r, a, _1 = yx_to_ras(spacing_mm(widget.logic.image.mpp)) @ [4, 5, 1]
-        widget._on_click("Red", (r, a, 0.0), True)
-        self.assertEqual([(p.y, p.x) for p in widget.logic.spectrum.probes], [(2, 3), (4, 5)])
-        self.assertTrue(widget.display_page.mean_button.checked)
+        self.assertEqual(widget.inspector.current, "probing")
+        self.assertTrue(widget.probe_brush.active)
+        self._stroke(widget, [(2, 3)])
+        self._stroke(widget, [(4, 5)], shift=True)
+        spectrum = widget.logic.spectrum
+        self.assertEqual([(p.y, p.x) for p in spectrum.probes], [(2, 3), (4, 5)])
+        self.assertTrue(widget.probing_page.mean_button.checked)
+        self.assertEqual(widget.probing_page.list.count, 2)
+        # a plain stroke replaces the probes; Ctrl grows the selected one
+        self._stroke(widget, [(1, 0), (1, 2)])
+        self._stroke(widget, [(2, 0)], ctrl=True)
+        self.assertEqual(len(spectrum.probes), 1)
+        region = spectrum.probes[0]
+        self.assertEqual(np.argwhere(region.mask).tolist(), [[1, 0], [1, 1], [1, 2], [2, 0]])
+        intensity = slicer.util.arrayFromTableColumn(region.spectrum.table, "Intensity")
+        np.testing.assert_allclose(intensity, [50, (11 + 12 + 13 + 21) / 4, 0])
+        seg = spectrum.segmentation.GetSegmentation()
+        self.assertIsNotNone(seg.GetSegment(region.segment_id))
+        self.assertIsNone(seg.GetSegment(spectrum.PREVIEW))
+        # compare the left half with the right half
+        left = np.zeros((6, 8), bool)
+        left[:, :4] = True
+        widget.add_probe_region(left, "replace")
+        widget.add_probe_region(~left, "add")
+        page = widget.probing_page
+        self.assertEqual(page.a_combo.count, 2)
+        page.width_spin.value = 1.0
+        widget.compare_probes()
+        self._wait(widget, lambda: page.result is not None)
+        volcano = page.result[0]
+        hits = volcano.significant(0.05, 1.0)
+        self.assertEqual(volcano.mz[hits & (volcano.log2_fc > 0)].round().tolist(), [100.0])
+        self.assertEqual(volcano.mz[hits & (volcano.log2_fc < 0)].round().tolist(), [300.0])
+        self.assertEqual(page.table.rowCount, 2)
+        page._on_table_click(0, 0)  # a peak's ion image
+        self._wait(widget)
+        self.assertEqual(widget.display_page.method(), "ion")
+        widget.set_display("aggregate")
+        page.list.setCurrentRow(0)
+        removed = spectrum.probes[0]
+        self.assertIs(spectrum.selected, removed)
+        widget.delete_selection()  # the Probing page is shown: Delete removes the probe
+        self.assertEqual(len(spectrum.probes), 1)
+        self.assertIsNone(seg.GetSegment(removed.segment_id))
+        self.assertIsNotNone(seg.GetSegment(spectrum.probes[0].segment_id))
+        self.assertIn("compare again", page.status.text)
+        widget.clear_probes()
+        self.assertEqual(spectrum.probes, [])
+        self.assertEqual(seg.GetNumberOfSegments(), 0)
+        self._stroke(widget, [(2, 3)])
+        self._stroke(widget, [(4, 5)], shift=True)
+        self.assertEqual([(p.y, p.x) for p in spectrum.probes], [(2, 3), (4, 5)])
         # normalised spectra: each divided by its own total
         widget.set_spectrum_normalization("tic")
         series = widget.logic.spectrum.probes[0].spectrum
@@ -2423,7 +2597,7 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         widget.set_display("aggregate")
         self.assertIsNone(widget.logic.spectrum.marker_mz)
         widget.set_mean_visible(False)
-        self.assertFalse(widget.display_page.mean_button.checked)
+        self.assertFalse(widget.probing_page.mean_button.checked)
         widget.set_tool("navigate")
         self.assertEqual(widget.logic.pixel_value(2, 3), f"TIC {1 + 10 * 2 + 3 + 50:.4g}")
 
@@ -2570,8 +2744,12 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         self.assertEqual((spec.method, spec.probe.model, spec.probe.C), ("probe", "dreams", 0.5))
         self.assertTrue(boxes["pca-lda"].isHidden() and not boxes["probe"].isHidden())
         widget.set_mode("images")
+        self.assertEqual(widget.probing_page.list.count, 2)
         widget.next_image()
         self._wait(widget, lambda: widget.logic.entry.id == widget.entries[1].id)
+        # probes belong to the image they were made on
+        self.assertEqual(widget.logic.spectrum.probes, [])
+        self.assertEqual(widget.probing_page.list.count, 0)
         widget.close_image()
         self.assertIsNone(widget.logic.image)
         widget.cleanup()

@@ -11,8 +11,8 @@ replaces Slicer's interface with its own:
   whether everything is saved, and a menu;
 - the **image browser** on the left;
 - the **views** in the middle: the MSI, the optical image and the spectrum plot;
-- the **inspector** on the right, whose pages (*Display*, *Optical image*,
-  *Labels*, *Metadata*) are picked from the icons along its edge;
+- the **inspector** on the right, whose pages (*Display*, *Probing*, *Optical
+  image*, *Labels*, *Metadata*) are picked from the icons along its edge;
 - the **status bar**, showing the pixel under the cursor, its value and class,
   and the progress of background work.
 
@@ -76,30 +76,65 @@ Aggregative and selective images are shown in the selected colormap.
 computed from the pixels inside the crop, so a bright artefact outside the
 tissue does not wash the image out.
 
-### Spectra
+### Probes and spectra
 
 Pick the **Probe** tool (**P**, right after *Navigate* in the tool bar) and
-click a pixel to plot its spectrum; the plot opens below the image.
-**Shift**-click to compare up to eight pixels, each in its own colour with a
-matching marker on the image. **S** shows or hides the plot. Centroid spectra
-are drawn as sticks.
+click a pixel to plot its spectrum, or paint over a region to plot the mean
+spectrum of its pixels; the plot opens below the image and the *Probing* page
+opens in the inspector. Each probe has its own colour, on the image and in the
+plot. The modifiers held as you start a stroke decide what it does:
 
-The bar above the plot holds:
+- nothing: a new probe, which replaces the others;
+- **Shift**: another probe, to compare up to eight (the oldest goes);
+- **Ctrl**: add the pixels to the probe selected on the *Probing* page.
+
+The *Brush* slider on the *Probing* page (or **[** and **]**) sets the brush's
+diameter in pixels; at 1 px a click probes a single pixel. Pixels without a
+spectrum are left out. The *Probing* page lists the probes with their pixel
+counts; right-click one, or select it and press **Delete**, to remove it.
+Probes last for the session: they are not saved.
+
+**S**, or *Show plot* on the *Probing* page, shows or hides the plot. Centroid
+spectra are drawn as sticks. The bar above the plot holds:
 
 - **Raw** / **Normalised**: show each spectrum as measured, or normalised on
   its own (by its TIC, RMS or highest peak; pick one from the arrow menu), as
   the models see them. The choice is remembered.
 - **Mean**: add or remove the mean over all pixels (computed once, then
-  cached). The *Mean spectrum* button on the *Display* page does the same and
+  cached). The *Mean spectrum* button on the *Probing* page does the same and
   shows whether it is on.
-- **Clear**, **Reset zoom** and **Hide**.
+- **Clear** (removes every probe), **Reset zoom** and **Hide**.
 
 **Click** the plot to show the ion image at that m/z (with the tolerance set on
 the *Display* page); a dashed line marks it. The plot zooms along m/z only; the
 intensity axis always fits the highest peak in view. **Drag** across a range to
 zoom to it, **scroll** to zoom at the cursor, drag with the **middle** (or
 right) button to pan, and **double-click** to see the whole spectrum. The zoom
-is kept while you pick other pixels.
+is kept while you probe other pixels.
+
+### Comparing two regions
+
+*Compare* on the *Probing* page shows which peaks tell two painted probes
+apart. Pick probes **A** and **B** (right-click a probe to *Compare as A* or
+*as B*), the width of the m/z bins and how each spectrum is normalised first
+(TIC by default, so peaks are compared by their share of the spectrum), then
+click **Compare A with B**.
+
+Every bin is tested with a Mann–Whitney U test on the pixels of the two
+regions (regions over 5,000 pixels are randomly sampled down to 5,000), and the
+p-values are corrected for the number of bins (Benjamini–Hochberg, giving
+q-values). The results appear as a **volcano chart**: the log2 ratio of the
+mean intensities across (right: higher in A), −log10 q up. Bins past both
+thresholds (*q <* and *|log2 FC| ≥*, 0.05 and 1 by default, changed below the
+chart) take the colour of the probe they are higher in, and the strongest are
+labelled with their m/z. A q-value too small to represent is drawn as a
+triangle on the top edge. Hover a point for its values; click it, or a row of
+the table of significant bins below, to show its ion image. The copy button
+puts every bin's statistics on the clipboard as a table.
+
+Neighbouring pixels are not independent samples, so read the q-values as a
+ranking of the peaks rather than as proof of a difference between tissues. If
+a probe changes after a comparison, the page says so; compare again to update.
 
 ### Crop
 
@@ -171,7 +206,8 @@ saved* and the status bar gives the reason.
 | **F** | Fit the image to the view |
 | **S** | Spectrum plot |
 | **1** – **9** | Pick a class |
-| **[** / **]** | Smaller / larger brush |
+| **[** / **]** | Smaller / larger brush (labels or probes) |
+| **Delete** | Remove the selected probe, landmark pair or run |
 | **Alt+↑** / **Alt+↓** | Move the selected class up / down |
 | **Ctrl+Z** / **Ctrl+Shift+Z** | Undo / redo a label edit |
 | **Ctrl+1** / **Ctrl+2** | Images / Modeling |
