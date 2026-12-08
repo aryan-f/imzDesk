@@ -172,6 +172,8 @@ class ProbeBrush:
         from ImzDeskLib.probing import paint
 
         logic = self.c.logic
+        if not logic.spectrum.regions_visible:
+            self.c.set_probes_visible(True)  # painting shows what is painted
         self._mode = mode
         self._color = logic.spectrum.stroke_color(mode)
         self._stroke = np.zeros(logic.image.shape, bool)
@@ -570,9 +572,13 @@ class ProbingPage(Page):
         b = self.body
 
         # probes ---------------------------------------------------------------------------
+        self.visible_button = flat_button("eye", "", checkable=True)
+        self.visible_button.checked = True
         self.remove_button = flat_button("minus", _("Remove the selected probe (Delete)"))
         self.clear_button = flat_button("x", _("Remove every probe"))
-        b.addWidget(section(_("Probes"), self.remove_button, self.clear_button))
+        b.addWidget(
+            section(_("Probes"), self.visible_button, self.remove_button, self.clear_button)
+        )
         self.list = qt.QListWidget()
         self.list.objectName = "ProbeList"
         self.list.contextMenuPolicy = qt.Qt.CustomContextMenu
@@ -685,6 +691,7 @@ class ProbingPage(Page):
 
         self.list.connect("currentRowChanged(int)", self._on_row)
         self.list.connect("customContextMenuRequested(QPoint)", self._on_menu)
+        self.visible_button.connect("toggled(bool)", lambda on: self.c.set_probes_visible(on))
         self.remove_button.connect("clicked()", self.remove_selected)
         self.clear_button.connect("clicked()", lambda: self.c.clear_probes())
         self.brush_slider.connect("valueChanged(int)", self._on_brush)
@@ -747,6 +754,18 @@ class ProbingPage(Page):
             combo.setCurrentIndex(ids.index(sid) if sid in ids else -1)
             combo.blockSignals(False)
         self.compare_button.enabled = len(regions) >= 2
+
+    def show_visible(self, on: bool) -> None:
+        """Show whether the probes are shown on the image, without emitting anything."""
+        from .icons import icon
+        from .style import ACCENT
+
+        b = self.visible_button
+        b.blockSignals(True)
+        b.checked = on
+        b.blockSignals(False)
+        b.setIcon(icon("eye" if on else "eye-off", active=ACCENT))
+        b.toolTip = _("Hide the probes on the image") if on else _("Show the probes on the image")
 
     def selected_probe(self):
         row = self.list.currentRow

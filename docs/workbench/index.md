@@ -92,7 +92,9 @@ The *Brush* slider on the *Probing* page (or **[** and **]**) sets the brush's
 diameter in pixels; at 1 px a click probes a single pixel. Pixels without a
 spectrum are left out. The *Probing* page lists the probes with their pixel
 counts; right-click one, or select it and press **Delete**, to remove it.
-Probes last for the session: they are not saved.
+The eye next to the list hides the probes on the image (or shows them again);
+painting a new stroke shows them. Probes last for the session: they are not
+saved.
 
 **S**, or *Show plot* on the *Probing* page, shows or hides the plot. Centroid
 spectra are drawn as sticks. The bar above the plot holds:

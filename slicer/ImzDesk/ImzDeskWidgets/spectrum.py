@@ -270,7 +270,7 @@ class Probe:
         """``"3 · x 12, y 40"``: number and name."""
         return f"{self.number} · {self.name}"
 
-    def show_marker(self, spacing) -> None:
+    def show_marker(self, spacing, visible: bool = True) -> None:
         """A numbered point on a single pixel (a region shows its outline only)."""
         from ImzDeskLib.geometry import yx_to_ras
 
@@ -294,6 +294,7 @@ class Probe:
             red = slice_node_id("Red")
             if red:
                 d.SetViewNodeIDs([red])
+            d.SetVisibility(visible)
         self.marker.RemoveAllControlPoints()
         r, a, _1 = yx_to_ras(spacing) @ [self.y, self.x, 1]
         self.marker.AddControlPoint(r, a, 0)
@@ -330,6 +331,7 @@ class SpectrumView:
         self.submit = None  # callable(kind, label, work, done): runs work in the background
         self.segmentation = None  # the probes' regions on the image (never saved)
         self.selected: Probe | None = None  # the probe Ctrl-strokes grow
+        self.regions_visible = True  # the probes are shown on the image
 
     @property
     def pixel(self) -> tuple[int, int] | None:
@@ -559,6 +561,16 @@ class SpectrumView:
         """Make ``probe`` the one Ctrl-strokes add to."""
         self.selected = probe if probe in self.probes else None
 
+    def set_regions_visible(self, on: bool) -> None:
+        """Show or hide the probes (and the stroke being painted) on the image."""
+        self.regions_visible = bool(on)
+        nodes = [p.marker for p in self.probes] + [self.segmentation]
+        for node in nodes:
+            if node is not None and slicer.mrmlScene.IsNodePresent(node):
+                d = node.GetDisplayNode()
+                if d is not None:
+                    d.SetVisibility(self.regions_visible)
+
     def _drop(self, probe: Probe) -> None:
         self._remove(probe.nodes())
         self.probes.remove(probe)
@@ -589,6 +601,7 @@ class SpectrumView:
             d.SetOpacity2DFill(0.35)
             d.SetOpacity2DOutline(1.0)
             d.SetSliceIntersectionThickness(2)
+            d.SetVisibility(self.regions_visible)
             red = slice_node_id("Red")
             if red:
                 d.SetViewNodeIDs([red])
@@ -674,7 +687,7 @@ class SpectrumView:
             self.probes.append(target)
         self.selected = target
         self._paint_segment(target.segment_id, target.mask, target.color, target.label)
-        target.show_marker(self.logic.spacing_mm(image.mpp))
+        target.show_marker(self.logic.spacing_mm(image.mpp), self.regions_visible)
         self._compute(target)
         self._probes_changed()
         return target

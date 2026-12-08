@@ -334,6 +334,7 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         spectrum.on_pick = self.show_ion_at
         spectrum.on_change = self._sync_spectrum_controls
         spectrum.submit = self._submit
+        spectrum.regions_visible = setting("ProbesVisible", "true") in (True, "true")
         self.display_page.fill_colormaps()
         self.display_page.set_colormap(self.colormap)
         self.optical_page.opacity.value = self.opacity
@@ -811,6 +812,7 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             b.checked = shown
             b.blockSignals(False)
             self.probing_page.update_probes(spectrum.probes, spectrum.selected)
+            self.probing_page.show_visible(spectrum.regions_visible)
 
     # -- probes ----------------------------------------------------------------------------
     def clear_probes(self) -> None:
@@ -824,6 +826,15 @@ class ImzDeskWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
     def select_probe(self, probe) -> None:
         if self.logic is not None:
             self.logic.spectrum.select(probe)
+
+    def set_probes_visible(self, on: bool) -> None:
+        """Show or hide the probes on the image (remembered)."""
+        from ImzDeskWidgets.common import set_setting
+
+        set_setting("ProbesVisible", "true" if on else "false")
+        if self.logic is not None:
+            self.logic.spectrum.set_regions_visible(on)
+            self._sync_spectrum_controls()
 
     def set_probe_brush(self, diameter: int) -> None:
         if self.probe_brush is not None:
@@ -2582,6 +2593,17 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         self._stroke(widget, [(2, 3)])
         self._stroke(widget, [(4, 5)], shift=True)
         self.assertEqual([(p.y, p.x) for p in spectrum.probes], [(2, 3), (4, 5)])
+        # the eye hides the probes on the image; painting shows them again
+        page.visible_button.click()
+        self.assertFalse(spectrum.regions_visible)
+        self.assertFalse(spectrum.segmentation.GetDisplayNode().GetVisibility())
+        self.assertFalse(any(p.marker.GetDisplayNode().GetVisibility() for p in spectrum.probes))
+        self.assertFalse(page.visible_button.checked)
+        self._stroke(widget, [(0, 0)], shift=True)
+        self.assertTrue(spectrum.regions_visible and page.visible_button.checked)
+        self.assertTrue(spectrum.segmentation.GetDisplayNode().GetVisibility())
+        self.assertTrue(all(p.marker.GetDisplayNode().GetVisibility() for p in spectrum.probes))
+        widget.remove_probe(spectrum.probes[-1])
         # normalised spectra: each divided by its own total
         widget.set_spectrum_normalization("tic")
         series = widget.logic.spectrum.probes[0].spectrum
