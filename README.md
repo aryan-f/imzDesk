@@ -26,12 +26,13 @@ imzDesk comes in two parts:
   the workbench stores next to them: metadata, segmentation labels and their
   classes, the crop, the associated optical image and its registration.
 - **The imzDesk extension for [3D Slicer](https://www.slicer.org/)**, the
-  workbench: browse a folder of images with thumbnails; view TIC, ion and
-  false-RGB images (PCA, t-SNE or UMAP of binned spectra or of foundation-model
-  embeddings) and spectra; register optical and whole-slide images with
-  landmarks and view them in deep zoom; paint labels, with a spectral magic
-  wand; and fit and evaluate PCA + LDA or foundation-model (Ostanes, DreaMS)
-  classifiers with subject-disjoint splits.
+  workbench: browse a folder of images; view TIC, ion and false-RGB images
+  (PCA, t-SNE or UMAP of binned spectra or of foundation-model embeddings);
+  probe the spectra of pixels and regions, and compare two regions peak by
+  peak on a volcano chart; register optical and whole-slide images with
+  landmarks and view them in deep zoom; label pixels with a brush, marquee,
+  lasso or spectral magic wand; and fit and evaluate PCA + LDA or
+  foundation-model (Ostanes, DreaMS) classifiers with subject-disjoint splits.
 
 Everything lives next to your data in hidden `.imzDesk/` folders, as plain
 YAML and NumPy files. There is no database and no import step.
