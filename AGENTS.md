@@ -56,6 +56,24 @@ Documentation for both the API and the workbench must be stored under `docs/` to
 - Anything that breaks that promise (a sidecar format change that older readers cannot handle, a removed or renamed public API, a changed meaning of stored data) requires a major version bump of both. Prefer additive, backward-compatible changes: new optional sidecar fields, readers that still accept older files.
 - Version 1.0.0 is not released yet; breaking changes are still allowed until then. Do not tag a release, publish to PyPI or submit to the Slicer Extensions Index without explicit approval.
 
+## Development
+
+```bash
+uv sync
+uv run pytest --cov                      # package tests, >95 % coverage enforced
+uv run ruff check . && uv run ruff format --check .
+uv run python docs/scripts/gen_api.py    # regenerate the API reference
+cd docs && pnpm install && pnpm dev      # preview the documentation
+```
+
+In-Slicer tests:
+
+```bash
+/path/to/Slicer --no-splash --no-main-window --additional-module-paths "$PWD/slicer/ImzDesk" --python-script slicer/scripts/run_tests.py
+```
+
+Releases are published to PyPI by pushing a tag `vX.Y.Z` that matches the version in `pyproject.toml`.
+
 ## Conventions and Rules
 
 - Use "Conventional Commits" for commit messages.
