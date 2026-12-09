@@ -9,6 +9,9 @@ hero:
     alt: Illustration of a false-RGB mass spectrometry image, registered histology and a mass spectrum
   actions:
     - theme: brand
+      text: Install
+      link: /workbench/installation
+    - theme: alt
       text: Tutorials
       link: /tutorials/
     - theme: alt
