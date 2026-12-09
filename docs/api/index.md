@@ -29,9 +29,10 @@ names = {c.id: c.name for c in img.label_classes}
 
 `binned()` reads the whole file once per call. Keep the result if you need it
 again, or pass `out=` a [`numpy.memmap`](https://numpy.org/doc/stable/reference/generated/numpy.memmap.html)
-to keep it on disk. To bin several images onto the same grid, give the same
-`mz_range` (or rely on the default, which aligns bin edges to multiples of the
-width).
+to keep it on disk. To bin several images into feature matrices with identical
+columns, give the same `width` and `mz_range`. Default ranges align bin edges to
+multiples of the width, but different images may have different start and end
+points. See the [Python modeling tutorial](/tutorials/python-modeling).
 
 ## Optical images
 

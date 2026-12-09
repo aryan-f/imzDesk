@@ -23,6 +23,8 @@ for every image of the workspace. A rename or a new colour applies to every
 image of the workspace, including their label files. An image's label file
 lists the classes it uses, with *Background* always among them.
 
+![The Labels page, showing the three classes, opacity and painting controls alongside the MSI and annotated optical reference](/screenshots/tutorial-labels.png)
+
 **Opacity** sets how strongly the labels cover the image, fill and outline;
 it is remembered between sessions.
 
@@ -51,6 +53,8 @@ Pick a tool in the tool bar:
   labels of any class. The brush is round; its diameter is set in MSI pixels on
   the *Labels* page, or with **[** and **]** (a size of 1 paints a single
   pixel). If the pixels are not square, the shorter side is the unit.
+
+![Tumour selected with a brush diameter of 8 MSI pixels and painted red labels, beside the registered reference](/screenshots/guide-brush.png)
 
 The painting tools relabel pixels that already have a class, except those of
 locked classes (see [Locking a class](#locking-a-class)). **Ctrl+Z** and
@@ -82,6 +86,22 @@ which is remembered between sessions.
   closes it, along the edges too. The pixels the outline runs along are
   included.
 
+![A rectangular marquee in progress, showing exactly which MSI pixels are inside the shape](/screenshots/guide-rectangle.png)
+
+*Rectangular marquee — drag to select a box.*
+
+![An elliptical marquee preview, filled with the selected class colour](/screenshots/guide-ellipse.png)
+
+*Elliptical marquee — preview the pixels inside the ellipse.*
+
+![A polygonal lasso outline and pixel preview before the shape is applied](/screenshots/guide-polygon.png)
+
+*Polygonal lasso — click corners to trace an irregular region.*
+
+![Magnetic lasso in progress, with its live outline following the displayed intensity edges](/screenshots/guide-magnetic.png)
+
+*Magnetic lasso — the live outline follows image edges.*
+
 Labeling is pixel-perfect: a pixel is inside a shape when its centre is, and
 while you draw, the pixels that will change are shown filled in the class
 colour. Closing the shape gives them the selected class (locked classes keep
@@ -103,6 +123,14 @@ Click a pixel to add every similar pixel to the selected class; hold
   into 1-Da bins. 1 selects identical spectra only; 0.9 is a good start. The
   binning is computed once per image (and cached).
 
+![The magic wand in Rendered image mode, with tolerance and connectivity settings](/screenshots/guide-wand.png)
+
+*Rendered image mode — tolerance 0.1 and contiguous selection.*
+
+![The same tool in Spectra mode, with cosine similarity threshold](/screenshots/guide-spectral-wand.png)
+
+*Spectra mode — cosine similarity of 0.9 or greater.*
+
 With **Contiguous** ticked only pixels connected to the clicked one are
 selected (a flood fill); **Connect diagonal neighbours** also follows
 diagonals. Selections stay inside the crop, and locked classes keep their
@@ -114,6 +142,8 @@ Stained tissue is coloured and bare glass is not, so the slide's background can
 be labeled in one click. Select the class for it (e.g. *Background*), then
 click **Label the slide's background** on the *Labels* page. It needs a
 registered optical image (see [Registration](./registration)).
+
+![The result of labeling the slide background from the plain registered H&E image](/screenshots/guide-background.png)
 
 The optical image is sampled 16 times inside every MSI pixel through the
 registration, and glass is told from tissue by colour saturation, with a

@@ -18,6 +18,8 @@ switch back and forth without losing either. Right-click an image to show it,
 reveal it in the file manager or unlink it; the trash button unlinks the
 selected image together with its registration and landmarks.
 
+![The Optical image page listing two registered images, with the plain H&E WSI selected and its resolution displayed](/screenshots/tutorial-landmarks.png)
+
 If a file does not state its resolution, enter its pixel size in µm. Without
 one, the optical image is shown with square pixels, about as large as the MSI,
 and registration fits only the transform's shape.
@@ -33,6 +35,8 @@ read in the background and kept in memory for a while, so going back is quick.
 This works for whole-slide images and for large ordinary images alike. The
 *Overlay* layout shows the overview only.
 
+![Deep zoom showing cellular detail in the H&E next to its corresponding MSI pixels](/screenshots/guide-deepzoom.png)
+
 ## Viewing
 
 The layout buttons in the tool bar show:
@@ -42,6 +46,8 @@ The layout buttons in the tool bar show:
   same tissue stays under the cursor in both.
 - **Overlay**: the registered optical image over the MSI, with an opacity
   slider in the tool bar.
+
+![Overlay layout with the registered H&E superimposed on the false-RGB MSI at 50% opacity](/screenshots/tutorial-overlay.png)
 
 The status bar shows the optical pixel under the cursor.
 
@@ -63,6 +69,8 @@ The status bar shows the optical pixel under the cursor.
    from the optical file's name) and the transform are saved
    automatically. The reset button deletes the stored registration and
    landmarks.
+
+![The Landmark tool active in the split view, with seven paired points and the residual table](/screenshots/guide-registration.png)
 
 At least two pairs are needed for rigid and similarity transforms, three for
 affine. Remove a bad pair by right-clicking its row and choosing **Remove

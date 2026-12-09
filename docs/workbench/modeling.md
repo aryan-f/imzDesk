@@ -11,12 +11,17 @@ classifiers on the labeled images of the workspace, with one of two methods:
   images) or **DreaMS** (1024 dimensions, an MS2 model adapted to MS1 with the
   base peak standing in for the precursor).
 
-![Modeling](/screenshots/modeling.png)
+![Modeling dashboard showing per-class results, confusion matrix and an evaluated image](/screenshots/modeling.png)
+
+*An illustrative experiment on the tutorial dataset; see [Evaluate a tissue
+classifier](/tutorials/modeling) for the validation caveats.*
 
 The views show the stored runs and the results of the selected one, next to
 an image view. The inspector holds the form for a new experiment.
 
 ## Setting up an experiment
+
+![The experiment setup form, showing classes, validation and PCA-LDA settings](/screenshots/tutorial-modeling-setup.png)
 
 1. Tick the images to use. Only labeled images are listed, with their subject.
    Only the labeled pixels inside an image's crop are used, for training and
@@ -53,10 +58,14 @@ an image view. The inspector holds the form for a new experiment.
      own model: 10 draws over 5 folds make 50 models.
    - **Seed**: makes the draws reproducible.
 
+![Few-shot configuration with ten pixels per class, three draws and Spread over subjects enabled](/screenshots/guide-fewshot.png)
+
 Click **Run experiment**. Experiments run in the background, with progress
 below the button, and can be cancelled.
 
 ## Foundation models
+
+![Foundation model configuration with the Ostanes encoder selected](/screenshots/guide-foundation-setup.png)
 
 The encoders run with [PyTorch](https://pytorch.org/), which the **PyTorch**
 extension provides (imzDesk depends on it, so the Extensions Manager installs
@@ -125,6 +134,8 @@ The model can only predict the classes it was trained on, so:
   the other classes against the predicted one, from the model's class
   probabilities. 1 separates them perfectly, 0.5 is chance, and below 0.5 the
   model is *more* confident on the classes it has never seen.
+
+![An example run in which Background was left out of training: the confusion matrix includes Background as a row but not a predicted class](/screenshots/guide-unseen.png)
 
 Rename a run, add notes, reuse its settings for a new experiment or delete it
 with the buttons next to its title, or by right-clicking it in the list. Select

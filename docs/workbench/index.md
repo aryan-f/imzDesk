@@ -27,14 +27,12 @@ Everything is saved as you work, next to the images, in hidden `.imzDesk`
 folders (see [Sidecar files](/api/sidecar)). The images themselves are never
 copied or changed, and the Slicer scene is only a view of those files.
 
-## Installation
+## Requirements
 
-Requires Slicer 5.12 or newer. On first use the module installs what it needs
+Requires Slicer 5.12 or newer. On first use the module offers to install what it needs
 into Slicer's Python: the `imzdesk` package and scikit-learn. UMAP embeddings
 need `umap-learn`, which is offered for installation the first time you pick
-UMAP.
-
-During development, see the repository's README.
+UMAP. See [the tutorials](/tutorials/) for a walkthrough once imzDesk is available.
 
 ## Workspace and images
 
@@ -62,6 +60,8 @@ files. Right-click an image to copy its path or show it in your file manager.
 
 ## Display
 
+![The Display page in Aggregative mode, showing the total ion current, colour map and contrast controls](/screenshots/tutorial-tic.png)
+
 The *Display* page shows the image's size, pixel size, number of spectra and
 m/z range, and how it is rendered:
 
@@ -70,6 +70,8 @@ m/z range, and how it is rendered:
 - **Selective**: one value per pixel from a chosen part of its spectrum. The
   method is the **Ion image**, the intensities within one m/z ± a tolerance.
 - **False RGB** (see below).
+
+![Selective rendering at m/z 281.267 ± 0.5, with the ion window on the Display page and the corresponding spectrum marker](/screenshots/tutorial-ion.png)
 
 Aggregative and selective images are shown in the selected colormap.
 **Contrast** sets the percentiles mapped to the ends of the colormap; they are
@@ -88,6 +90,8 @@ plot. The modifiers held as you start a stroke decide what it does:
 - **Shift**: another probe, to compare up to eight (the oldest goes);
 - **Ctrl**: add the pixels to the probe selected on the *Probing* page.
 
+![Two regions painted with the Probe tool, their mean spectra and the Probing page](/screenshots/tutorial-probes.png)
+
 The *Brush* slider on the *Probing* page (or **[** and **]**) sets the brush's
 diameter in pixels; at 1 px a click probes a single pixel. Pixels without a
 spectrum are left out. The *Probing* page lists the probes with their pixel
@@ -99,9 +103,10 @@ saved.
 **S**, or *Show plot* on the *Probing* page, shows or hides the plot. Centroid
 spectra are drawn as sticks. The bar above the plot holds:
 
-- **Raw** / **Normalised**: show each spectrum as measured, or normalised on
-  its own (by its TIC, RMS or highest peak; pick one from the arrow menu), as
-  the models see them. The choice is remembered.
+- **Raw** / **Normalised**: show each plotted spectrum as measured, or normalised on
+  its own (by its TIC, RMS or highest peak; pick one from the arrow menu).
+  For a region, the mean is computed before display normalisation; models
+  normalise individual binned pixel spectra. The choice is remembered.
 - **Mean**: add or remove the mean over all pixels (computed once, then
   cached). The *Mean spectrum* button on the *Probing* page does the same and
   shows whether it is on.
@@ -134,11 +139,15 @@ triangle on the top edge. Hover a point for its values; click it, or a row of
 the table of significant bins below, to show its ion image. The copy button
 puts every bin's statistics on the clipboard as a table.
 
+![The volcano chart, thresholds and table of significant bins, with each region shown in its own colour](/screenshots/guide-volcano-table.png)
+
 Neighbouring pixels are not independent samples, so read the q-values as a
 ranking of the peaks rather than as proof of a difference between tissues. If
 a probe changes after a comparison, the page says so; compare again to update.
 
 ### Crop
+
+![The active Crop tool displaying the editable region-of-interest box](/screenshots/guide-crop.png)
 
 Pick the *Crop* tool (**C**) and drag the box's handles; **Enter** (or picking
 another tool) applies it, **Esc** cancels. The crop limits false RGB, the magic
@@ -146,6 +155,8 @@ wand, the contrast and the pixels used for modeling. *Reset* goes back to the
 whole image.
 
 ### False RGB
+
+![The default PCA false-RGB rendering and its three-stage configuration](/screenshots/tutorial-pca.png)
 
 A false-RGB rendering has three stages, each picked in the row named after it:
 
@@ -166,6 +177,16 @@ A false-RGB rendering has three stages, each picked in the row named after it:
    **k-means** and **Gaussian mixture** find a set number of clusters,
    **HDBSCAN** finds the number itself and leaves outliers grey.
 
+![A false-RGB image with t-SNE reduction and a sample of 1,500 pixels](/screenshots/guide-tsne.png)
+
+*The same MSI with t-SNE instead of PCA.*
+
+![The PCA-reduced spectra grouped into eight k-means clusters, each shown in its own colour](/screenshots/guide-clusters.png)
+
+*With clustering on, the colours denote clusters, not individual reduced dimensions.*
+
+![A PCA false-RGB image using Ostanes embeddings instead of binned spectra](/screenshots/guide-ostanes.png)
+
 *Advanced* only shows the settings of the chosen methods.
 
 Save parameter sets you like as **presets**. Presets are stored in your Slicer
@@ -181,6 +202,8 @@ clip percentiles) reuses the reduction, so t-SNE and UMAP do not run again. The
 cache can be deleted at any time.
 
 ## Metadata
+
+![The Metadata page with an empty Subject ID and sample-specific key-value fields](/screenshots/guide-metadata.png)
 
 Free-form key–value fields for each image, saved as
 `.imzDesk/<stem>.metadata.yaml` as you type. *Subject ID* is always shown;

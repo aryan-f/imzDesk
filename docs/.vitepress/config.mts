@@ -10,13 +10,33 @@ export default defineConfig({
     logo: "/logo.png",
     nav: [
       { text: "Tutorials", link: "/tutorials/" },
+      { text: "Workbench", link: "/workbench/" },
       { text: "API Reference", link: "/api/" },
     ],
     sidebar: {
       "/tutorials/": [
         {
           text: "Tutorials",
-          items: [{ text: "Coming soon", link: "/tutorials/" }],
+          items: [{ text: "Overview", link: "/tutorials/" }],
+        },
+        {
+          text: "In the workbench",
+          items: [
+            { text: "00 — Prepare the workspace", link: "/tutorials/workspace" },
+            { text: "01 — Explore an MSI", link: "/tutorials/exploration" },
+            { text: "02 — Visualize spectral structure", link: "/tutorials/false-rgb" },
+            { text: "03 — Register optical images", link: "/tutorials/registration" },
+            { text: "04 — Annotate tissue", link: "/tutorials/annotation" },
+            { text: "05 — Compare tissue regions", link: "/tutorials/comparison" },
+            { text: "06 — Evaluate a classifier", link: "/tutorials/modeling" },
+          ],
+        },
+        {
+          text: "In Python",
+          items: [
+            { text: "07 — Read MSI data", link: "/tutorials/python" },
+            { text: "08 — Build a custom classifier", link: "/tutorials/python-modeling" },
+          ],
         },
       ],
       "/workbench/": [
