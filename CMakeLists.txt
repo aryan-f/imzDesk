@@ -8,7 +8,7 @@ set(EXTENSION_HOMEPAGE "https://github.com/aryan-f/imzDesk")
 set(EXTENSION_CONTRIBUTORS "Aryan Farahmand (Med-i Lab, Queen's University)")
 set(EXTENSION_DESCRIPTION "Inspect, register, annotate and model mass spectrometry images (imzML).")
 set(EXTENSION_ICONURL "https://raw.githubusercontent.com/aryan-f/imzDesk/main/slicer/ImzDesk/Resources/Icons/ImzDesk.png")
-set(EXTENSION_SCREENSHOTURLS "")
+set(EXTENSION_SCREENSHOTURLS "https://raw.githubusercontent.com/aryan-f/imzDesk/main/docs/public/screenshots/images.png https://raw.githubusercontent.com/aryan-f/imzDesk/main/docs/public/screenshots/modeling.png")
 set(EXTENSION_DEPENDS PyTorch)  # torch for the foundation models
 
 #-----------------------------------------------------------------------------
