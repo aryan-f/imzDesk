@@ -5,8 +5,14 @@ Run from the repository root::
     uv run python docs/scripts/gen_api.py
 
 Every public module listed in ``PAGES`` becomes one page. Objects are taken from
-the module's ``__all__``, in that order, and rendered with their signature and
-their numpydoc sections.
+the module's ``__all__`` and rendered with their signature and their numpydoc
+sections: classes first, in that order, then the functions and the constants.
+
+The page outline names classes and groups of members, never the members
+themselves. A class's members are grouped by the ``# -- <group> ---`` comments
+in its source, or into *Properties* and *Methods* when it has none. Members get
+headings (and anchors) one level below their group; module-level functions and
+constants are marked ``.ignore-header`` so that VitePress leaves them out.
 """
 
 from __future__ import annotations
@@ -45,6 +51,15 @@ def _role(match: re.Match[str]) -> str:
 
 def anchor(name: str) -> str:
     return name.lower().replace(".", "-")
+
+
+def slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def heading(level: int, text: str, anchor_id: str, *, outline: bool = True) -> str:
+    attrs = f"#{anchor_id}" + ("" if outline else " .ignore-header")
+    return f"{'#' * level} {text} {{{attrs}}}"
 
 
 def signature(obj: griffe.Object) -> str:
@@ -137,22 +152,26 @@ def _flat(text: str) -> str:
     return rst_to_md(" ".join(text.split()))
 
 
-def render_function(fn: griffe.Function, level: int, owner: str = "") -> list[str]:
+def render_function(
+    fn: griffe.Function, level: int, owner: str = "", *, outline: bool = True
+) -> list[str]:
     labels = set(fn.labels)
     qual = f"{owner}.{fn.name}" if owner else fn.name
     tag = " <Badge type='info' text='classmethod' />" if "classmethod" in labels else ""
     tag += " <Badge type='info' text='staticmethod' />" if "staticmethod" in labels else ""
-    out = [f"{'#' * level} `{qual}()`{tag} {{#{anchor(qual)}}}", ""]
+    out = [heading(level, f"`{qual}()`{tag}", anchor(qual), outline=outline), ""]
     out += ["```python", signature(fn), "```", ""]
     out += render_docstring(fn, level)
     return out
 
 
-def render_attribute(attr: griffe.Attribute, level: int, owner: str = "") -> list[str]:
+def render_attribute(
+    attr: griffe.Attribute, level: int, owner: str = "", *, outline: bool = True
+) -> list[str]:
     qual = f"{owner}.{attr.name}" if owner else attr.name
     labels = set(attr.labels)
     tag = " <Badge type='info' text='property' />" if "property" in labels else ""
-    out = [f"{'#' * level} `{qual}`{tag} {{#{anchor(qual)}}}", ""]
+    out = [heading(level, f"`{qual}`{tag}", anchor(qual), outline=outline), ""]
     ann = attr.annotation if attr.annotation is not None else getattr(attr, "returns", None)
     if ann is not None:
         out += [f"Type: `{ann}`", ""]
@@ -172,6 +191,39 @@ def public_members(cls: griffe.Class) -> list[griffe.Object]:
             continue
         members.append(member)
     return members
+
+
+GROUP_RE = re.compile(r"^\s*# -- (.+?) -+\s*$")
+
+
+def source_groups(cls: griffe.Class) -> list[tuple[int, str]]:
+    """``(line, title)`` of the ``# -- <group> ---`` comments in the class body."""
+    lines = cls.lines_collection[cls.filepath] if cls.filepath else []
+    out = []
+    for no in range(cls.lineno or 0, (cls.endlineno or 0) + 1):
+        if 0 < no <= len(lines) and (m := GROUP_RE.match(lines[no - 1])):
+            title = m.group(1).strip()
+            out.append((no, title[:1].upper() + title[1:]))
+    return out
+
+
+def kind_group(member: griffe.Object) -> str:
+    return "Methods" if member.is_function else "Properties"
+
+
+def grouped_members(cls: griffe.Class) -> list[tuple[str, list[griffe.Object]]]:
+    """Public members by group.
+
+    Source groups come in source order, after *Properties* and *Methods* for the
+    members above the first group comment.
+    """
+    marks = source_groups(cls)
+    groups: dict[str, list[griffe.Object]] = {"Properties": [], "Methods": []}
+    for member in public_members(cls):
+        line = member.lineno or 0
+        before = [title for no, title in marks if no < line]
+        groups.setdefault(before[-1] if before else kind_group(member), []).append(member)
+    return [(title, members) for title, members in groups.items() if members]
 
 
 def public_bases(cls: griffe.Class) -> list[str]:
@@ -230,11 +282,13 @@ def render_class(cls: griffe.Class, level: int) -> list[str]:
     sig = sig.replace(" -> None", "")
     out += ["```python", f"class {sig}" + (f"  # bases: {bases}" if bases else ""), "```", ""]
     out += render_docstring(cls, level)
-    for member in public_members(cls):
-        if member.is_function:
-            out += render_function(member, level + 1, cls.name)
-        elif member.is_attribute:
-            out += render_attribute(member, level + 1, cls.name)
+    for title, members in grouped_members(cls):
+        out += [heading(level + 1, title, f"{anchor(cls.name)}--{slug(title)}"), ""]
+        for member in members:
+            if member.is_function:
+                out += render_function(member, level + 2, cls.name)
+            elif member.is_attribute:
+                out += render_attribute(member, level + 2, cls.name)
     return out
 
 
@@ -243,16 +297,19 @@ def render_module(path: str, title: str, package: griffe.Module) -> str:
     names = [str(n) for n in module.exports] if module.exports else []
     lines = [f"# {title}", "", f"`{path}`", ""]
     lines += render_docstring(module, 1)
-    for name in names:
-        obj = module[name]
-        if obj.is_alias:
-            obj = obj.final_target
+    objs = [module[name] for name in names]
+    objs = [obj.final_target if obj.is_alias else obj for obj in objs]
+    for obj in objs:
         if obj.is_class:
             lines += render_class(obj, 2)
-        elif obj.is_function:
-            lines += render_function(obj, 2)
-        elif obj.is_attribute:
-            lines += render_attribute(obj, 2)
+    for title, kind in (("Functions", "is_function"), ("Constants", "is_attribute")):
+        members = [obj for obj in objs if getattr(obj, kind)]
+        if not members:
+            continue
+        lines += [heading(2, title, slug(title)), ""]
+        for obj in members:
+            render = render_function if obj.is_function else render_attribute
+            lines += render(obj, 3, outline=False)
     return "\n".join(lines).rstrip() + "\n"
 
 

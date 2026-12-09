@@ -49,67 +49,69 @@ re-read them on every access, so they always reflect the files.
 >>> X = pixels.binned(width=1.0)  # (k, n_bins) features of the labeled pixels
 ```
 
-### `Image.name` <Badge type='info' text='property' /> {#image-name}
+### Basic properties {#image--basic-properties}
+
+#### `Image.name` <Badge type='info' text='property' /> {#image-name}
 
 Type: `str`
 
 File stem, e.g. `"slide"` for `slide.imzML`.
 
-### `Image.reader` <Badge type='info' text='property' /> {#image-reader}
+#### `Image.reader` <Badge type='info' text='property' /> {#image-reader}
 
 Type: `IbdReader`
 
 Memory-mapped reader of the binary data, opened on first use.
 
-### `Image.shape` <Badge type='info' text='property' /> {#image-shape}
+#### `Image.shape` <Badge type='info' text='property' /> {#image-shape}
 
 Type: `tuple[int, int]`
 
 Raster shape `(height, width)`.
 
-### `Image.mpp` <Badge type='info' text='property' /> {#image-mpp}
+#### `Image.mpp` <Badge type='info' text='property' /> {#image-mpp}
 
 Type: `tuple[float, float] | None`
 
 Pixel size `(y_mpp, x_mpp)` in microns, if the file declares it.
 
-### `Image.mode` <Badge type='info' text='property' /> {#image-mode}
+#### `Image.mode` <Badge type='info' text='property' /> {#image-mode}
 
 Type: `Literal['continuous', 'processed']`
 
 Storage mode: `"continuous"` (one shared m/z axis) or `"processed"`.
 
-### `Image.spectrum_type` <Badge type='info' text='property' /> {#image-spectrum_type}
+#### `Image.spectrum_type` <Badge type='info' text='property' /> {#image-spectrum_type}
 
 Type: `Literal['profile', 'centroid', 'unknown']`
 
 Whether the spectra are profile or centroided, as declared.
 
-### `Image.n_spectra` <Badge type='info' text='property' /> {#image-n_spectra}
+#### `Image.n_spectra` <Badge type='info' text='property' /> {#image-n_spectra}
 
 Type: `int`
 
 Number of spectra (pixels with data).
 
-### `Image.coords` <Badge type='info' text='property' /> {#image-coords}
+#### `Image.coords` <Badge type='info' text='property' /> {#image-coords}
 
 Type: `np.ndarray`
 
 Zero-based `(y, x)` of each spectrum, shape `(n_spectra, 2)`.
 
-### `Image.pixel_index` <Badge type='info' text='property' /> {#image-pixel_index}
+#### `Image.pixel_index` <Badge type='info' text='property' /> {#image-pixel_index}
 
 Type: `np.ndarray`
 
 Spectrum index at each pixel, `-1` where there is none; `(h, w)` int64.
 
-### `Image.mask` <Badge type='info' text='property' /> {#image-mask}
+#### `Image.mask` <Badge type='info' text='property' /> {#image-mask}
 
 Type: `np.ndarray`
 
 Boolean `(h, w)` raster, `True` where a spectrum exists.
 
-### `Image.mz_range` <Badge type='info' text='property' /> {#image-mz_range}
+#### `Image.mz_range` <Badge type='info' text='property' /> {#image-mz_range}
 
 Type: `tuple[float, float]`
 
@@ -118,7 +120,9 @@ Overall `(min, max)` m/z across all spectra.
 Taken from the imzML when every spectrum declares its range; otherwise
 the first and last value of every m/z array are read.
 
-### `Image.raster()` {#image-raster}
+### Pixels {#image--pixels}
+
+#### `Image.raster()` {#image-raster}
 
 ```python
 raster(values: np.typing.ArrayLike, fill: float = np.nan) -> np.ndarray
@@ -135,7 +139,7 @@ Scatter per-spectrum values onto the image grid.
 
 - `ndarray of shape (h, w, ...)`
 
-### `Image.select()` {#image-select}
+#### `Image.select()` {#image-select}
 
 ```python
 select(mask: np.typing.ArrayLike) -> PixelSelection
@@ -151,7 +155,7 @@ Select the pixels where `mask` is true.
 
 - `PixelSelection` — Indices in ascending spectrum order.
 
-### `Image.select_indices()` {#image-select_indices}
+#### `Image.select_indices()` {#image-select_indices}
 
 ```python
 select_indices(indices: np.typing.ArrayLike) -> PixelSelection
@@ -167,7 +171,7 @@ Select pixels by spectrum index.
 
 - `PixelSelection`
 
-### `Image.labeled_pixels()` {#image-labeled_pixels}
+#### `Image.labeled_pixels()` {#image-labeled_pixels}
 
 ```python
 labeled_pixels(*, crop: bool = True) -> tuple[PixelSelection, np.ndarray]
@@ -193,7 +197,9 @@ This is the usual starting point for training a pixel classifier.
 >>> X = pixels.binned()
 ```
 
-### `Image.spectrum()` {#image-spectrum}
+### Spectra {#image--spectra}
+
+#### `Image.spectrum()` {#image-spectrum}
 
 ```python
 spectrum(y: int, x: int) -> tuple[np.ndarray, np.ndarray]
@@ -214,7 +220,7 @@ Return the spectrum at pixel `(y, x)`.
 
 - `KeyError` — If the pixel is outside the image or has no spectrum.
 
-### `Image.tic()` {#image-tic}
+#### `Image.tic()` {#image-tic}
 
 ```python
 tic(*, progress: Progress | None = None) -> np.ndarray
@@ -233,7 +239,7 @@ one (no binary data is read); otherwise sums the intensities.
 
 - `ndarray of float32, shape (h, w)` — `nan` where there is no spectrum.
 
-### `Image.tic_values()` {#image-tic_values}
+#### `Image.tic_values()` {#image-tic_values}
 
 ```python
 tic_values(*, progress: Progress | None = None) -> np.ndarray
@@ -249,7 +255,7 @@ Per-spectrum total ion current.
 
 - `ndarray of float32, shape (n_spectra,)`
 
-### `Image.bin_edges()` {#image-bin_edges}
+#### `Image.bin_edges()` {#image-bin_edges}
 
 ```python
 bin_edges(width: float = 1.0, mz_range: tuple[float, float] | None = None) -> np.ndarray
@@ -266,7 +272,7 @@ Edges of the m/z bins used by `binned`.
 
 - `ndarray of float64, shape (n_bins + 1,)`
 
-### `Image.binned()` {#image-binned}
+#### `Image.binned()` {#image-binned}
 
 ```python
 binned(
@@ -297,7 +303,7 @@ are dropped.
 
 - `ndarray of float32, shape (k, n_bins)` — `out` if given. Row `j` belongs to spectrum `indices[j]` (or `j` when all spectra are binned).
 
-### `Image.mean_spectrum()` {#image-mean_spectrum}
+#### `Image.mean_spectrum()` {#image-mean_spectrum}
 
 ```python
 mean_spectrum(
@@ -323,13 +329,15 @@ the mean spectra of different regions share a grid.
 
 - `mz, intensity : ndarray of float32`
 
-### `Image.metadata` <Badge type='info' text='property' /> {#image-metadata}
+### Metadata {#image--metadata}
+
+#### `Image.metadata` <Badge type='info' text='property' /> {#image-metadata}
 
 Type: `ImageMetadata`
 
 User metadata: Subject ID and custom fields.
 
-### `Image.save_metadata()` {#image-save_metadata}
+#### `Image.save_metadata()` {#image-save_metadata}
 
 ```python
 save_metadata(metadata: ImageMetadata) -> None
@@ -341,7 +349,9 @@ Persist user metadata.
 
 - **`metadata`** : `ImageMetadata` — New metadata.
 
-### `Image.crop` <Badge type='info' text='property' /> {#image-crop}
+### Crop {#image--crop}
+
+#### `Image.crop` <Badge type='info' text='property' /> {#image-crop}
 
 Type: `Crop | None`
 
@@ -351,7 +361,7 @@ Cropping never changes the file: it marks the part of the image that
 is shown and modelled. Coordinates (labels, registration) stay in the
 full image frame. A stored crop is clipped to the image.
 
-### `Image.save_crop()` {#image-save_crop}
+#### `Image.save_crop()` {#image-save_crop}
 
 ```python
 save_crop(crop: Crop | tuple[int, int, int, int] | None) -> None
@@ -363,13 +373,15 @@ Set or clear the crop.
 
 - **`crop`** : `Crop or tuple of int or None` — `(y0, x0, y1, x1)` with half-open bounds, or `None` for the whole image. A crop covering the whole image is stored as `None`.
 
-### `Image.crop_mask` <Badge type='info' text='property' /> {#image-crop_mask}
+#### `Image.crop_mask` <Badge type='info' text='property' /> {#image-crop_mask}
 
 Type: `np.ndarray`
 
 Boolean `(h, w)` raster, `True` inside `crop` (everywhere without one).
 
-### `Image.labels` <Badge type='info' text='property' /> {#image-labels}
+### Labels {#image--labels}
+
+#### `Image.labels` <Badge type='info' text='property' /> {#image-labels}
 
 Type: `np.ndarray`
 
@@ -380,13 +392,13 @@ Label raster, `(h, w)` uint8 of class ids.
 stored raster whose shape does not match the image is ignored, as if
 nothing were labeled.
 
-### `Image.label_classes` <Badge type='info' text='property' /> {#image-label_classes}
+#### `Image.label_classes` <Badge type='info' text='property' /> {#image-label_classes}
 
 Type: `list[LabelClass]`
 
 The classes the label ids stand for; *Background* (id `0`) is always one.
 
-### `Image.save_labels()` {#image-save_labels}
+#### `Image.save_labels()` {#image-save_labels}
 
 ```python
 save_labels(
@@ -406,7 +418,7 @@ Persist the label raster and, optionally, its classes.
 
 - `ValueError` — If the shape is wrong, an id is out of range, or a used id has no class (when classes are given or already stored).
 
-### `Image.save_label_classes()` {#image-save_label_classes}
+#### `Image.save_label_classes()` {#image-save_label_classes}
 
 ```python
 save_label_classes(classes: list[LabelClass]) -> None
@@ -418,13 +430,15 @@ Persist the classes without touching the raster (e.g. to rename one).
 
 - **`classes`** : `list of LabelClass` — New classes.
 
-### `Image.optical_links` <Badge type='info' text='property' /> {#image-optical_links}
+### Optical images {#image--optical-images}
+
+#### `Image.optical_links` <Badge type='info' text='property' /> {#image-optical_links}
 
 Type: `list[OpticalLink]`
 
 The associated optical images as stored, most recently selected first.
 
-### `Image.opticals` <Badge type='info' text='property' /> {#image-opticals}
+#### `Image.opticals` <Badge type='info' text='property' /> {#image-opticals}
 
 Type: `list[LinkedOptical]`
 
@@ -441,31 +455,31 @@ Each comes with its own registration.
 ...     print(linked.path.name, linked.transform is not None)
 ```
 
-### `Image.optical_link` <Badge type='info' text='property' /> {#image-optical_link}
+#### `Image.optical_link` <Badge type='info' text='property' /> {#image-optical_link}
 
 Type: `OpticalLink | None`
 
 The current optical image's link, as stored, or `None`.
 
-### `Image.optical_path` <Badge type='info' text='property' /> {#image-optical_path}
+#### `Image.optical_path` <Badge type='info' text='property' /> {#image-optical_path}
 
 Type: `Path | None`
 
 Absolute path of the current optical image, or `None`.
 
-### `Image.optical` <Badge type='info' text='property' /> {#image-optical}
+#### `Image.optical` <Badge type='info' text='property' /> {#image-optical}
 
 Type: `OpticalImage | None`
 
 The current optical image, opened on first access, or `None`.
 
-### `Image.optical_mpp` <Badge type='info' text='property' /> {#image-optical_mpp}
+#### `Image.optical_mpp` <Badge type='info' text='property' /> {#image-optical_mpp}
 
 Type: `tuple[float, float] | None`
 
 Current optical image's level-0 resolution: the stored override, else the file's own.
 
-### `Image.link_optical()` {#image-link_optical}
+#### `Image.link_optical()` {#image-link_optical}
 
 ```python
 link_optical(
@@ -493,7 +507,7 @@ and their registrations are kept.
 
 - `FileNotFoundError` — If `path` is not a file.
 
-### `Image.select_optical()` {#image-select_optical}
+#### `Image.select_optical()` {#image-select_optical}
 
 ```python
 select_optical(which: LinkRef) -> LinkedOptical
@@ -513,7 +527,7 @@ Make an already linked optical image the current one.
 
 - `KeyError` — If it is not linked.
 
-### `Image.unlink_optical()` {#image-unlink_optical}
+#### `Image.unlink_optical()` {#image-unlink_optical}
 
 ```python
 unlink_optical(which: LinkRef | None = None) -> None
@@ -531,13 +545,15 @@ The next most recently selected one becomes current.
 
 - `KeyError` — If it is not linked.
 
-### `Image.transform` <Badge type='info' text='property' /> {#image-transform}
+### Registration {#image--registration}
+
+#### `Image.transform` <Badge type='info' text='property' /> {#image-transform}
 
 Type: `AffineTransform | None`
 
 Registration of the current optical image (level-0 pixels → MSI pixels), or `None`.
 
-### `Image.save_transform()` {#image-save_transform}
+#### `Image.save_transform()` {#image-save_transform}
 
 ```python
 save_transform(transform: AffineTransform | None, which: LinkRef | None = None) -> None
@@ -554,7 +570,9 @@ Persist (or with `None`, delete) the registration of an optical image.
 
 - `KeyError` — If no optical image is linked, or `which` is not.
 
-### `Image.close()` {#image-close}
+### Resources {#image--resources}
+
+#### `Image.close()` {#image-close}
 
 ```python
 close() -> None
@@ -577,31 +595,35 @@ Obtained from `Image.opticals`; not created directly.
 - **`link`** : `OpticalLink` — The stored association.
 - **`path`** : `Path` — Absolute path of the optical image.
 
-### `LinkedOptical.id` <Badge type='info' text='property' /> {#linkedoptical-id}
+### Properties {#linkedoptical--properties}
+
+#### `LinkedOptical.id` <Badge type='info' text='property' /> {#linkedoptical-id}
 
 Type: `str | None`
 
 Identifier naming the link's sidecar files.
 
-### `LinkedOptical.open()` {#linkedoptical-open}
+#### `LinkedOptical.mpp` <Badge type='info' text='property' /> {#linkedoptical-mpp}
+
+Type: `tuple[float, float] | None`
+
+Level-0 resolution `(y_mpp, x_mpp)`: the stored override, else the file's own.
+
+#### `LinkedOptical.transform` <Badge type='info' text='property' /> {#linkedoptical-transform}
+
+Type: `AffineTransform | None`
+
+Registration, optical level-0 pixels → MSI pixels, or `None`.
+
+### Methods {#linkedoptical--methods}
+
+#### `LinkedOptical.open()` {#linkedoptical-open}
 
 ```python
 open() -> OpticalImage
 ```
 
 Return the optical image, opened on first use and closed with the `Image`.
-
-### `LinkedOptical.mpp` <Badge type='info' text='property' /> {#linkedoptical-mpp}
-
-Type: `tuple[float, float] | None`
-
-Level-0 resolution `(y_mpp, x_mpp)`: the stored override, else the file's own.
-
-### `LinkedOptical.transform` <Badge type='info' text='property' /> {#linkedoptical-transform}
-
-Type: `AffineTransform | None`
-
-Registration, optical level-0 pixels → MSI pixels, or `None`.
 
 ## `PixelSelection` {#pixelselection}
 
@@ -616,13 +638,17 @@ A subset of the pixels of one image.
 - **`image`** : `Image` — The image the pixels belong to.
 - **`indices`** : `ndarray of int64, shape (k,)` — Spectrum indices (rows of `Image.binned`).
 
-### `PixelSelection.coords` <Badge type='info' text='property' /> {#pixelselection-coords}
+### Properties {#pixelselection--properties}
+
+#### `PixelSelection.coords` <Badge type='info' text='property' /> {#pixelselection-coords}
 
 Type: `np.ndarray`
 
 `(y, x)` positions of the selected pixels, shape `(k, 2)`.
 
-### `PixelSelection.binned()` {#pixelselection-binned}
+### Methods {#pixelselection--methods}
+
+#### `PixelSelection.binned()` {#pixelselection-binned}
 
 ```python
 binned(
@@ -647,7 +673,9 @@ Binned spectra of the selected pixels; see `Image.binned`.
 
 - `ndarray of float32, shape (k, n_bins)` — Row `j` belongs to `indices[j]`.
 
-## `find_ibd()` {#find_ibd}
+## Functions {#functions}
+
+### `find_ibd()` {#find_ibd .ignore-header}
 
 ```python
 find_ibd(imzml: str | os.PathLike) -> Path

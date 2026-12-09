@@ -33,7 +33,9 @@ array([12.,  7.])
 array([1., 1.])
 ```
 
-### `AffineTransform.from_params()` <Badge type='info' text='classmethod' /> {#affinetransform-from_params}
+### Methods {#affinetransform--methods}
+
+#### `AffineTransform.from_params()` <Badge type='info' text='classmethod' /> {#affinetransform-from_params}
 
 ```python
 from_params(
@@ -58,7 +60,7 @@ The result scales first, then rotates, then translates.
 
 - `AffineTransform`
 
-### `AffineTransform.apply()` {#affinetransform-apply}
+#### `AffineTransform.apply()` {#affinetransform-apply}
 
 ```python
 apply(points: np.typing.ArrayLike) -> np.ndarray
@@ -74,7 +76,7 @@ Map points through the transform.
 
 - `ndarray of float64` — Mapped points, same shape as the input.
 
-### `AffineTransform.inverse()` {#affinetransform-inverse}
+#### `AffineTransform.inverse()` {#affinetransform-inverse}
 
 ```python
 inverse() -> AffineTransform
@@ -86,7 +88,7 @@ Return the inverse transform.
 
 - `AffineTransform`
 
-### `AffineTransform.compose()` {#affinetransform-compose}
+#### `AffineTransform.compose()` {#affinetransform-compose}
 
 ```python
 compose(other: AffineTransform) -> AffineTransform
@@ -104,7 +106,7 @@ Return the transform that applies `other` first, then `self`.
 
 - `AffineTransform`
 
-### `AffineTransform.save()` {#affinetransform-save}
+#### `AffineTransform.save()` {#affinetransform-save}
 
 ```python
 save(path: str | os.PathLike) -> None
@@ -116,7 +118,7 @@ Atomically save the matrix as `.npy`.
 
 - **`path`** : `path-like` — Destination.
 
-### `AffineTransform.load()` <Badge type='info' text='classmethod' /> {#affinetransform-load}
+#### `AffineTransform.load()` <Badge type='info' text='classmethod' /> {#affinetransform-load}
 
 ```python
 load(path: str | os.PathLike) -> AffineTransform

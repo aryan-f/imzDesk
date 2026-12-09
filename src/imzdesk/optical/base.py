@@ -36,7 +36,7 @@ class OpticalImage(ABC):
     def __init__(self, path: str | os.PathLike) -> None:
         self.path = Path(path)
 
-    # -- to implement ------------------------------------------------------------------
+    # -- format-specific -------------------------------------------------------------------
     @property
     @abstractmethod
     def level_shapes(self) -> list[tuple[int, int]]:
@@ -51,7 +51,7 @@ class OpticalImage(ABC):
     def _read(self, level: int, y: int, x: int, h: int, w: int) -> np.ndarray:
         """Read an in-bounds region of ``level`` (level pixels) as uint8 RGB."""
 
-    # -- shared --------------------------------------------------------------------------
+    # -- levels and regions ----------------------------------------------------------------
     @property
     def shape(self) -> tuple[int, int]:
         """Level-0 shape ``(height, width)``."""

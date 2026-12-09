@@ -28,7 +28,17 @@ so files far larger than memory can be read.
 
 - `ImzMLError` — If an array referenced by the index lies beyond the end of the file.
 
-### `IbdReader.mz()` {#ibdreader-mz}
+### Properties {#ibdreader--properties}
+
+#### `IbdReader.shared_mz` <Badge type='info' text='property' /> {#ibdreader-shared_mz}
+
+Type: `np.ndarray | None`
+
+The common m/z axis in continuous mode, otherwise `None`.
+
+### Methods {#ibdreader--methods}
+
+#### `IbdReader.mz()` {#ibdreader-mz}
 
 ```python
 mz(i: int) -> np.ndarray
@@ -44,7 +54,7 @@ Return the m/z array of spectrum `i` as a read-only view.
 
 - `ndarray`
 
-### `IbdReader.intensities()` {#ibdreader-intensities}
+#### `IbdReader.intensities()` {#ibdreader-intensities}
 
 ```python
 intensities(i: int) -> np.ndarray
@@ -60,13 +70,7 @@ Return the intensity array of spectrum `i` as a read-only view.
 
 - `ndarray`
 
-### `IbdReader.shared_mz` <Badge type='info' text='property' /> {#ibdreader-shared_mz}
-
-Type: `np.ndarray | None`
-
-The common m/z axis in continuous mode, otherwise `None`.
-
-### `IbdReader.intensity_matrix()` {#ibdreader-intensity_matrix}
+#### `IbdReader.intensity_matrix()` {#ibdreader-intensity_matrix}
 
 ```python
 intensity_matrix() -> np.ndarray | None
@@ -82,7 +86,7 @@ every writer stores them.
 
 - `ndarray of shape (n_spectra, n_channels) or None` — `None` when the layout does not allow a strided view.
 
-### `IbdReader.iter_chunks()` {#ibdreader-iter_chunks}
+#### `IbdReader.iter_chunks()` {#ibdreader-iter_chunks}
 
 ```python
 iter_chunks(
@@ -106,7 +110,7 @@ spinning disks and network file systems.
 
 - `SpectrumChunk`
 
-### `IbdReader.close()` {#ibdreader-close}
+#### `IbdReader.close()` {#ibdreader-close}
 
 ```python
 close() -> None
@@ -160,13 +164,17 @@ Flat, array-based description of every spectrum in an imzML file.
 - **`tic`** : `ndarray of float64, shape (n,), or None` — Per-spectrum total ion current, when every spectrum declares one.
 - **`mz_min, mz_max`** : `ndarray of float64, shape (n,), or None` — Per-spectrum lowest/highest observed m/z, when declared.
 
-### `ImzMLIndex.n_spectra` <Badge type='info' text='property' /> {#imzmlindex-n_spectra}
+### Properties {#imzmlindex--properties}
+
+#### `ImzMLIndex.n_spectra` <Badge type='info' text='property' /> {#imzmlindex-n_spectra}
 
 Type: `int`
 
 Number of spectra.
 
-### `ImzMLIndex.save()` {#imzmlindex-save}
+### Methods {#imzmlindex--methods}
+
+#### `ImzMLIndex.save()` {#imzmlindex-save}
 
 ```python
 save(path: str | os.PathLike) -> None
@@ -178,7 +186,7 @@ Write the index to `path` as an uncompressed `.npz` archive.
 
 - **`path`** : `path-like` — Destination file. Use a name ending in `.npz`.
 
-### `ImzMLIndex.load()` <Badge type='info' text='classmethod' /> {#imzmlindex-load}
+#### `ImzMLIndex.load()` <Badge type='info' text='classmethod' /> {#imzmlindex-load}
 
 ```python
 load(path: str | os.PathLike) -> ImzMLIndex
@@ -214,13 +222,17 @@ A batch of consecutive spectra, flattened for vectorised processing.
 - **`intensity`** : `(ndarray, shape(m))` — Concatenated intensities, aligned with `mz`.
 - **`starts`** : `ndarray of int64, shape (k,)` — Start of each spectrum within `mz` / `intensity`.
 
-### `SpectrumChunk.rows` <Badge type='info' text='property' /> {#spectrumchunk-rows}
+### Properties {#spectrumchunk--properties}
+
+#### `SpectrumChunk.rows` <Badge type='info' text='property' /> {#spectrumchunk-rows}
 
 Type: `np.ndarray`
 
 Chunk-local row number of every element, shape `(m,)`.
 
-## `parse_imzml()` {#parse_imzml}
+## Functions {#functions}
+
+### `parse_imzml()` {#parse_imzml .ignore-header}
 
 ```python
 parse_imzml(path: str | os.PathLike, *, chunk_size: int = 1 << 22) -> ImzMLIndex

@@ -951,6 +951,7 @@ class Image:
             image.close()
         self._save_links(links)
 
+    # -- registration ----------------------------------------------------------------------
     @property
     def transform(self) -> AffineTransform | None:
         """Registration of the current optical image (level-0 pixels → MSI pixels), or ``None``."""
@@ -984,6 +985,7 @@ class Image:
         else:
             transform.save(path)
 
+    # -- resources -------------------------------------------------------------------------
     def close(self) -> None:
         """Release the memory map and the optical image. Safe to call more than once."""
         if self._reader is not None:

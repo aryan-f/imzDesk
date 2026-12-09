@@ -28,37 +28,41 @@ unless stated otherwise. Instances are context managers.
 
 - **`path`** : `Path` — Image file.
 
-### `OpticalImage.level_shapes` <Badge type='info' text='property' /> {#opticalimage-level_shapes}
+### Format-specific {#opticalimage--format-specific}
+
+#### `OpticalImage.level_shapes` <Badge type='info' text='property' /> {#opticalimage-level_shapes}
 
 Type: `list[tuple[int, int]]`
 
 Shape `(height, width)` of every pyramid level, largest first.
 
-### `OpticalImage.mpp` <Badge type='info' text='property' /> {#opticalimage-mpp}
+#### `OpticalImage.mpp` <Badge type='info' text='property' /> {#opticalimage-mpp}
 
 Type: `tuple[float, float] | None`
 
 Level-0 resolution `(y_mpp, x_mpp)` in microns per pixel, if known.
 
-### `OpticalImage.shape` <Badge type='info' text='property' /> {#opticalimage-shape}
+### Levels and regions {#opticalimage--levels-and-regions}
+
+#### `OpticalImage.shape` <Badge type='info' text='property' /> {#opticalimage-shape}
 
 Type: `tuple[int, int]`
 
 Level-0 shape `(height, width)`.
 
-### `OpticalImage.n_levels` <Badge type='info' text='property' /> {#opticalimage-n_levels}
+#### `OpticalImage.n_levels` <Badge type='info' text='property' /> {#opticalimage-n_levels}
 
 Type: `int`
 
 Number of pyramid levels.
 
-### `OpticalImage.level_downsamples` <Badge type='info' text='property' /> {#opticalimage-level_downsamples}
+#### `OpticalImage.level_downsamples` <Badge type='info' text='property' /> {#opticalimage-level_downsamples}
 
 Type: `list[float]`
 
 Downsample factor of each level relative to level 0.
 
-### `OpticalImage.best_level()` {#opticalimage-best_level}
+#### `OpticalImage.best_level()` {#opticalimage-best_level}
 
 ```python
 best_level(downsample: float) -> int
@@ -74,7 +78,7 @@ Return the coarsest level that is at least as detailed as `downsample`.
 
 - `int` — Level index.
 
-### `OpticalImage.read_region()` {#opticalimage-read_region}
+#### `OpticalImage.read_region()` {#opticalimage-read_region}
 
 ```python
 read_region(y: int, x: int, h: int, w: int, *, level: int = 0) -> np.ndarray
@@ -94,7 +98,7 @@ Read a rectangular region, padding out-of-bounds areas with white.
 
 - `ndarray of uint8, shape (h, w, 3)`
 
-### `OpticalImage.read_level()` {#opticalimage-read_level}
+#### `OpticalImage.read_level()` {#opticalimage-read_level}
 
 ```python
 read_level(level: int) -> np.ndarray
@@ -110,7 +114,7 @@ Read a whole pyramid level.
 
 - `ndarray of uint8, shape (h, w, 3)`
 
-### `OpticalImage.thumbnail()` {#opticalimage-thumbnail}
+#### `OpticalImage.thumbnail()` {#opticalimage-thumbnail}
 
 ```python
 thumbnail(max_side: int = 512) -> np.ndarray
@@ -126,7 +130,7 @@ Return the whole image downscaled so its longer side is `max_side`.
 
 - `ndarray of uint8, shape (h, w, 3)`
 
-### `OpticalImage.close()` {#opticalimage-close}
+#### `OpticalImage.close()` {#opticalimage-close}
 
 ```python
 close() -> None
@@ -149,13 +153,15 @@ derived by repeated halving until the longer side is at most 512 pixels.
 
 - **`path`** : `path-like` — Image file.
 
-### `PillowImage.level_shapes` <Badge type='info' text='property' /> {#pillowimage-level_shapes}
+### Properties {#pillowimage--properties}
+
+#### `PillowImage.level_shapes` <Badge type='info' text='property' /> {#pillowimage-level_shapes}
 
 Type: `list[tuple[int, int]]`
 
 Shape of every derived level, largest first.
 
-### `PillowImage.mpp` <Badge type='info' text='property' /> {#pillowimage-mpp}
+#### `PillowImage.mpp` <Badge type='info' text='property' /> {#pillowimage-mpp}
 
 Type: `None`
 
@@ -177,25 +183,29 @@ composited onto white.
 
 - **`path`** : `path-like` — Slide file.
 
-### `SlideImage.slide` <Badge type='info' text='property' /> {#slideimage-slide}
+### Properties {#slideimage--properties}
+
+#### `SlideImage.slide` <Badge type='info' text='property' /> {#slideimage-slide}
 
 Type: `openslide.OpenSlide`
 
 The underlying OpenSlide handle.
 
-### `SlideImage.level_shapes` <Badge type='info' text='property' /> {#slideimage-level_shapes}
+#### `SlideImage.level_shapes` <Badge type='info' text='property' /> {#slideimage-level_shapes}
 
 Type: `list[tuple[int, int]]`
 
 Shape of every level stored in the slide.
 
-### `SlideImage.mpp` <Badge type='info' text='property' /> {#slideimage-mpp}
+#### `SlideImage.mpp` <Badge type='info' text='property' /> {#slideimage-mpp}
 
 Type: `tuple[float, float] | None`
 
 Resolution from the slide's `openslide.mpp-*` properties.
 
-### `SlideImage.close()` {#slideimage-close}
+### Methods {#slideimage--methods}
+
+#### `SlideImage.close()` {#slideimage-close}
 
 ```python
 close() -> None
@@ -203,7 +213,9 @@ close() -> None
 
 Close the slide.
 
-## `open_optical()` {#open_optical}
+## Functions {#functions}
+
+### `open_optical()` {#open_optical .ignore-header}
 
 ```python
 open_optical(path: str | os.PathLike) -> OpticalImage

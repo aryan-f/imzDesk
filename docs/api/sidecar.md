@@ -10,40 +10,6 @@ YAML files are UTF-8 and validated with pydantic; arrays are `.npy`. All
 writes are atomic, so a crash never leaves a half-written file. Every YAML
 file records the `SIDECAR_FORMAT` it was written in.
 
-## `BACKGROUND` {#background}
-
-Value: `0`
-
-Label value of the *Background* class, which every label set has.
-
-## `BACKGROUND_NAME` {#background_name}
-
-Value: `'Background'`
-
-Name of the class with label value `BACKGROUND`.
-
-## `SIDECAR_DIR` {#sidecar_dir}
-
-Value: `'.imzDesk'`
-
-Name of the hidden directory that holds sidecar files, next to the images.
-
-## `SIDECAR_FORMAT` {#sidecar_format}
-
-Value: `1`
-
-Format version written as `format:` at the top of every YAML sidecar.
-
-It changes only when a change would mislead readers of the current format,
-together with the major version of imzDesk. Files without the field were
-written before it existed and read as format 1.
-
-## `UNLABELED` {#unlabeled}
-
-Value: `255`
-
-Label value of pixels without a class.
-
 ## `Crop` {#crop}
 
 ```python
@@ -65,13 +31,15 @@ Stored in `<stem>.crop.yaml`. Bounds are half-open pixel indices: rows
 - **`y0, x0`** : `int` — First row and column inside the crop.
 - **`y1, x1`** : `int` — One past the last row and column.
 
-### `Crop.shape` <Badge type='info' text='property' /> {#crop-shape}
+### Properties {#crop--properties}
+
+#### `Crop.shape` <Badge type='info' text='property' /> {#crop-shape}
 
 Type: `tuple[int, int]`
 
 `(height, width)` of the crop.
 
-### `Crop.slices` <Badge type='info' text='property' /> {#crop-slices}
+#### `Crop.slices` <Badge type='info' text='property' /> {#crop-slices}
 
 Type: `tuple[slice, slice]`
 
@@ -117,7 +85,9 @@ without a class and is never a class.
 - **`name`** : `str` — Display name.
 - **`color`** : `str` — Hex colour, `#rrggbb`.
 
-### `LabelClass.background()` <Badge type='info' text='classmethod' /> {#labelclass-background}
+### Methods {#labelclass--methods}
+
+#### `LabelClass.background()` <Badge type='info' text='classmethod' /> {#labelclass-background}
 
 ```python
 background(color: str = BACKGROUND_COLOR) -> LabelClass
@@ -143,7 +113,9 @@ annotated image is self-describing. *Background* is always one of them
 
 - **`classes`** : `list of LabelClass` — Classes with unique ids.
 
-### `LabelSet.names()` {#labelset-names}
+### Methods {#labelset--methods}
+
+#### `LabelSet.names()` {#labelset-names}
 
 ```python
 names() -> dict[int, str]
@@ -173,7 +145,9 @@ Association of an image with one optical image.
 - **`mpp`** : `tuple of float or None` — Resolution override `(y_mpp, x_mpp)` for optical images that do not declare one.
 - **`id`** : `str or None` — Short identifier naming the link's own sidecar files, such as its registration `<stem>.<id>.registration.npy`. Links stored by imzDesk before images could have several optical images have none; their files keep the plain names (`<stem>.registration.npy`).
 
-### `OpticalLink.sidecar_prefix` <Badge type='info' text='property' /> {#opticallink-sidecar_prefix}
+### Properties {#opticallink--properties}
+
+#### `OpticalLink.sidecar_prefix` <Badge type='info' text='property' /> {#opticallink-sidecar_prefix}
 
 Type: `str`
 
@@ -226,7 +200,41 @@ For an image `<dir>/<stem>.imzML` every sidecar is
 - **`stem`** : `str` — File stem of the image.
 - **`directory`** : `Path` — The `.imzDesk` directory.
 
-### `SidecarPaths.file()` {#sidecarpaths-file}
+### Properties {#sidecarpaths--properties}
+
+#### `SidecarPaths.metadata` <Badge type='info' text='property' /> {#sidecarpaths-metadata}
+
+Type: `Path`
+
+`<stem>.metadata.yaml`: `ImageMetadata`.
+
+#### `SidecarPaths.crop` <Badge type='info' text='property' /> {#sidecarpaths-crop}
+
+Type: `Path`
+
+`<stem>.crop.yaml`: `Crop`.
+
+#### `SidecarPaths.optical` <Badge type='info' text='property' /> {#sidecarpaths-optical}
+
+Type: `Path`
+
+`<stem>.optical.yaml`: `OpticalLinks`.
+
+#### `SidecarPaths.labels` <Badge type='info' text='property' /> {#sidecarpaths-labels}
+
+Type: `Path`
+
+`<stem>.labels.npy`: `(h, w)` uint8 ids, `0` = Background, `255` = unlabeled.
+
+#### `SidecarPaths.label_classes` <Badge type='info' text='property' /> {#sidecarpaths-label_classes}
+
+Type: `Path`
+
+`<stem>.labels.yaml`: `LabelSet`.
+
+### Methods {#sidecarpaths--methods}
+
+#### `SidecarPaths.file()` {#sidecarpaths-file}
 
 ```python
 file(suffix: str) -> Path
@@ -245,25 +253,7 @@ defined here.
 
 - `Path`
 
-### `SidecarPaths.metadata` <Badge type='info' text='property' /> {#sidecarpaths-metadata}
-
-Type: `Path`
-
-`<stem>.metadata.yaml`: `ImageMetadata`.
-
-### `SidecarPaths.crop` <Badge type='info' text='property' /> {#sidecarpaths-crop}
-
-Type: `Path`
-
-`<stem>.crop.yaml`: `Crop`.
-
-### `SidecarPaths.optical` <Badge type='info' text='property' /> {#sidecarpaths-optical}
-
-Type: `Path`
-
-`<stem>.optical.yaml`: `OpticalLinks`.
-
-### `SidecarPaths.registration()` {#sidecarpaths-registration}
+#### `SidecarPaths.registration()` {#sidecarpaths-registration}
 
 ```python
 registration(link: OpticalLink) -> Path
@@ -279,19 +269,9 @@ registration(link: OpticalLink) -> Path
 
 - `Path`
 
-### `SidecarPaths.labels` <Badge type='info' text='property' /> {#sidecarpaths-labels}
+## Functions {#functions}
 
-Type: `Path`
-
-`<stem>.labels.npy`: `(h, w)` uint8 ids, `0` = Background, `255` = unlabeled.
-
-### `SidecarPaths.label_classes` <Badge type='info' text='property' /> {#sidecarpaths-label_classes}
-
-Type: `Path`
-
-`<stem>.labels.yaml`: `LabelSet`.
-
-## `atomic_write()` {#atomic_write}
+### `atomic_write()` {#atomic_write .ignore-header}
 
 ```python
 atomic_write(path: str | os.PathLike, write: Callable[[Path], None]) -> None
@@ -308,7 +288,7 @@ never observe a half-written file. Missing parent directories are created.
 - **`path`** : `path-like` — Final destination.
 - **`write`** : `callable` — Called with the temporary path to write to.
 
-## `check_format()` {#check_format}
+### `check_format()` {#check_format .ignore-header}
 
 ```python
 check_format(version: object, path: str | os.PathLike) -> None
@@ -321,7 +301,7 @@ Raise `SidecarFormatError` unless `version` is a format this version reads.
 - **`version`** : `object` — The `format:` value of a sidecar.
 - **`path`** : `path-like` — The sidecar, for the error message.
 
-## `load_yaml()` {#load_yaml}
+### `load_yaml()` {#load_yaml .ignore-header}
 
 ```python
 load_yaml(model: type[M], path: str | os.PathLike) -> M
@@ -342,7 +322,7 @@ Read and validate a YAML file, returning defaults if it does not exist.
 
 - `SidecarFormatError` — If the file was written in a newer format than `SIDECAR_FORMAT`.
 
-## `save_array()` {#save_array}
+### `save_array()` {#save_array .ignore-header}
 
 ```python
 save_array(arr: np.typing.ArrayLike, path: str | os.PathLike) -> None
@@ -355,7 +335,7 @@ Atomically write an array as `.npy`.
 - **`arr`** : `array-like` — Array to write.
 - **`path`** : `path-like` — Destination.
 
-## `save_yaml()` {#save_yaml}
+### `save_yaml()` {#save_yaml .ignore-header}
 
 ```python
 save_yaml(model: BaseModel, path: str | os.PathLike) -> None
@@ -369,3 +349,39 @@ The file starts with `format:` `SIDECAR_FORMAT`.
 
 - **`model`** : `pydantic.BaseModel` — Model to write.
 - **`path`** : `path-like` — Destination.
+
+## Constants {#constants}
+
+### `BACKGROUND` {#background .ignore-header}
+
+Value: `0`
+
+Label value of the *Background* class, which every label set has.
+
+### `BACKGROUND_NAME` {#background_name .ignore-header}
+
+Value: `'Background'`
+
+Name of the class with label value `BACKGROUND`.
+
+### `SIDECAR_DIR` {#sidecar_dir .ignore-header}
+
+Value: `'.imzDesk'`
+
+Name of the hidden directory that holds sidecar files, next to the images.
+
+### `SIDECAR_FORMAT` {#sidecar_format .ignore-header}
+
+Value: `1`
+
+Format version written as `format:` at the top of every YAML sidecar.
+
+It changes only when a change would mislead readers of the current format,
+together with the major version of imzDesk. Files without the field were
+written before it existed and read as format 1.
+
+### `UNLABELED` {#unlabeled .ignore-header}
+
+Value: `255`
+
+Label value of pixels without a class.
