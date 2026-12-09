@@ -64,6 +64,9 @@ def test_pipeline_params():
     assert norm.get_params() == {"method": "max"}
     assert norm.set_params(method="rms").method == "rms"
     assert model.named_steps["pca"].n_components is None
+    assert list(model.named_steps) == ["normalize", "pca", "lda"]
+    scaled = make_pca_lda(standardize=True)
+    assert list(scaled.named_steps) == ["normalize", "scale", "pca", "lda"]
 
 
 def test_kfold_experiment(workspace):
@@ -223,6 +226,26 @@ def test_runs_with_an_undefined_auroc_load(workspace):
     assert all(np.isnan(f.auroc) for f in result.folds)
     loaded = ExperimentResult.load(result.directory)
     assert all(np.isnan(f.auroc) for f in loaded.folds) and np.isnan(loaded.auroc()[0])
+
+
+def test_standardised_bins(workspace):
+    root, paths = workspace
+    spec = ExperimentSpec(images=list(paths), classes=[1, 2], standardize_bins=True)
+    assert not ExperimentSpec(images=list(paths), classes=[1, 2]).standardize_bins
+    result = Experiment(spec, paths, runs_dir(root)).run()
+    assert result.report.pixel_accuracy > 0.9
+    assert ExperimentResult.load(result.directory).spec.standardize_bins
+
+
+def test_runs_from_before_the_standardisation_option_load_standardised(workspace):
+    root, paths = workspace
+    spec = ExperimentSpec(images=list(paths), classes=[1, 2])
+    result = Experiment(spec, paths, runs_dir(root)).run()
+    stored = result.directory / "spec.yaml"
+    text = stored.read_text("utf-8")
+    assert "standardize_bins: false" in text
+    stored.write_text(text.replace("standardize_bins: false\n", ""), "utf-8")
+    assert ExperimentResult.load(result.directory).spec.standardize_bins
 
 
 def test_list_runs_skips_broken(tmp_path):

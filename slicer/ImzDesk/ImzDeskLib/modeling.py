@@ -96,6 +96,11 @@ class ExperimentSpec(BaseModel):
         Spectrum normalisation.
     pca_variance : float
         Fraction of variance PCA retains, in ``(0, 1]``.
+    standardize_bins : bool
+        PCA-LDA: scale every bin to zero mean and unit variance over the
+        training pixels before PCA. Off by default: with few training pixels it
+        amplifies noise in near-empty bins. Runs stored before this option
+        existed were standardised and load with it on.
     probe : ProbeSpec
         Linear-probe settings.
     shots : int or None
@@ -121,6 +126,7 @@ class ExperimentSpec(BaseModel):
     mz_range: tuple[float, float] | None = None
     normalization: Literal["tic", "rms", "max", "none"] = "tic"
     pca_variance: float = Field(default=0.95, gt=0, le=1)
+    standardize_bins: bool = False
     probe: ProbeSpec = Field(default_factory=ProbeSpec)
     shots: int | None = Field(default=None, ge=1)
     balance: bool = False
@@ -177,22 +183,28 @@ class _Normalizer:
         return self
 
 
-def make_pca_lda(normalization: str = "tic", pca_variance: float = 0.95):
-    """``normalise → standardise → PCA → LDA`` as a scikit-learn pipeline."""
+def make_pca_lda(
+    normalization: str = "tic", pca_variance: float = 0.95, *, standardize: bool = False
+):
+    """``normalise → [standardise →] PCA → LDA`` as a scikit-learn pipeline.
+
+    Standardisation is off by default: with a few training spectra, dividing
+    by per-bin deviations amplifies noise in near-empty bins.
+    """
     from sklearn.decomposition import PCA
     from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
     from sklearn.pipeline import Pipeline
     from sklearn.preprocessing import StandardScaler
 
     n_components = None if pca_variance >= 1 else pca_variance
-    return Pipeline(
-        [
-            ("normalize", _Normalizer(normalization)),
-            ("scale", StandardScaler()),
-            ("pca", PCA(n_components=n_components, svd_solver="full")),
-            ("lda", LinearDiscriminantAnalysis()),
-        ]
-    )
+    steps = [("normalize", _Normalizer(normalization))]
+    if standardize:
+        steps.append(("scale", StandardScaler()))
+    steps += [
+        ("pca", PCA(n_components=n_components, svd_solver="full")),
+        ("lda", LinearDiscriminantAnalysis()),
+    ]
+    return Pipeline(steps)
 
 
 def make_linear_probe(C: float = 1.0, *, standardize: bool = True, max_iter: int = 5000):
@@ -375,7 +387,9 @@ class ExperimentResult:
     def load(cls, directory: str | Path) -> ExperimentResult:
         """Read a run written by :meth:`save`."""
         d = Path(directory)
-        spec = ExperimentSpec.model_validate(yaml.safe_load((d / "spec.yaml").read_text("utf-8")))
+        raw = yaml.safe_load((d / "spec.yaml").read_text("utf-8"))
+        raw.setdefault("standardize_bins", True)  # runs from before the option were standardised
+        spec = ExperimentSpec.model_validate(raw)
         data = yaml.safe_load((d / "report.yaml").read_text("utf-8"))
         meta_path = d / "meta.yaml"
         meta = yaml.safe_load(meta_path.read_text("utf-8")) if meta_path.exists() else None
@@ -724,7 +738,9 @@ class Experiment:
         if spec.method == "probe":
             p = spec.probe
             return make_linear_probe(p.C, standardize=p.standardize, max_iter=p.max_iter)
-        return make_pca_lda(spec.normalization, spec.pca_variance)
+        return make_pca_lda(
+            spec.normalization, spec.pca_variance, standardize=spec.standardize_bins
+        )
 
     @staticmethod
     def _predict(model, X: np.ndarray, step: int = 50_000) -> np.ndarray:

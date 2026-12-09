@@ -32,7 +32,10 @@ an image view. The inspector holds the form for a new experiment.
      subject appears on both sides.
 4. Choose the method. For PCA-LDA, set the bin width, normalisation and the
    PCA variance to keep; for a foundation model, the encoder and the logistic
-   regression's regularisation *C* (smaller is stronger).
+   regression's regularisation *C* (smaller is stronger). **Standardise bins**
+   (PCA-LDA, off by default) scales every bin to unit variance before PCA: it
+   helps with many training pixels but amplifies noise with only a few. Runs
+   made before this option existed were standardised.
 5. Choose the training pixels:
    - **Few-shot**: tick it to train on at most this many pixels per class,
      drawn at random from all the training images together. Untick it to train

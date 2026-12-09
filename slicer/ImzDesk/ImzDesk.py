@@ -2756,6 +2756,11 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         self.assertEqual((spec.method, spec.probe.model), ("pca-lda", "ostanes"))
         boxes = page.method_boxes
         self.assertTrue(boxes["probe"].isHidden() and not boxes["pca-lda"].isHidden())
+        self.assertFalse(spec.standardize_bins or page.standardize_check.checked)
+        page.standardize_check.checked = True
+        self.assertTrue(page.spec().standardize_bins)
+        page.set_spec(spec)
+        self.assertFalse(page.standardize_check.checked)
         page.set_spec(
             spec.model_copy(
                 update={

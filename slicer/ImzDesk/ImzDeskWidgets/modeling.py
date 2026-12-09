@@ -308,6 +308,12 @@ class ModelingSetupPage(Page):
         self.variance_spin = double_spin(0.01, 1.0, 0.95, 0.01, 2)
         self.variance_spin.toolTip = _("Fraction of variance kept by PCA (1 keeps everything)")
         add("pca-lda", _("PCA variance"), self.variance_spin)
+        self.standardize_check = qt.QCheckBox(_("Standardise bins"))
+        self.standardize_check.toolTip = _(
+            "Scale every bin to unit variance over the training pixels before PCA. "
+            "Helps with many training pixels, hurts with a few."
+        )
+        add("pca-lda", "", self.standardize_check)
         mf = form()
         shots_row = qt.QHBoxLayout()
         shots_row.setContentsMargins(0, 0, 0, 0)
@@ -488,6 +494,7 @@ class ModelingSetupPage(Page):
             bin_width=self.bin_spin.value,
             normalization=self.norm_combo.currentData,
             pca_variance=self.variance_spin.value,
+            standardize_bins=self.standardize_check.checked,
             shots=self.shots_spin.value if self.shots_check.checked else None,
             balance=self.balance_check.checked,
             repeats=self.repeats_spin.value if sampled else 1,
@@ -516,6 +523,7 @@ class ModelingSetupPage(Page):
         self.bin_spin.value = spec.bin_width
         self.norm_combo.setCurrentIndex(self.norm_combo.findData(spec.normalization))
         self.variance_spin.value = spec.pca_variance
+        self.standardize_check.checked = spec.standardize_bins
         self.shots_check.checked = spec.shots is not None
         if spec.shots is not None:
             self.shots_spin.value = spec.shots
@@ -838,6 +846,8 @@ class Dashboard(qt.QWidget):
                 _("{v:g}% variance").format(v=spec.pca_variance * 100),
                 validation,
             ]
+            if spec.standardize_bins:
+                parts.insert(3, _("standardised bins"))
         if spec.shots:
             parts.append(_("{n} pixels per class").format(n=spec.shots))
         if spec.balance:
