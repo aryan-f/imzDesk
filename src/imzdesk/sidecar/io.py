@@ -11,7 +11,27 @@ import numpy as np
 import yaml
 from pydantic import BaseModel
 
-__all__ = ["atomic_write", "load_yaml", "save_array", "save_yaml"]
+__all__ = [
+    "SIDECAR_FORMAT",
+    "SidecarFormatError",
+    "atomic_write",
+    "check_format",
+    "load_yaml",
+    "save_array",
+    "save_yaml",
+]
+
+SIDECAR_FORMAT = 1
+"""Format version written as ``format:`` at the top of every YAML sidecar.
+
+It changes only when a change would mislead readers of the current format,
+together with the major version of imzDesk. Files without the field were
+written before it existed and read as format 1.
+"""
+
+
+class SidecarFormatError(ValueError):
+    """A sidecar was written in a newer format than this version of imzDesk reads."""
 
 
 def _umask() -> int:
@@ -69,6 +89,8 @@ def save_array(arr: np.typing.ArrayLike, path: str | os.PathLike) -> None:
 def save_yaml(model: BaseModel, path: str | os.PathLike) -> None:
     """Atomically write a pydantic model as UTF-8 YAML.
 
+    The file starts with ``format:`` :data:`SIDECAR_FORMAT`.
+
     Parameters
     ----------
     model : pydantic.BaseModel
@@ -76,9 +98,8 @@ def save_yaml(model: BaseModel, path: str | os.PathLike) -> None:
     path : path-like
         Destination.
     """
-    text = yaml.safe_dump(
-        model.model_dump(mode="json"), sort_keys=False, allow_unicode=True, default_flow_style=None
-    )
+    data = {"format": SIDECAR_FORMAT, **model.model_dump(mode="json")}
+    text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, default_flow_style=None)
     atomic_write(path, lambda tmp: tmp.write_text(text, encoding="utf-8"))
 
 
@@ -97,9 +118,36 @@ def load_yaml[M: BaseModel](model: type[M], path: str | os.PathLike) -> M:
     -------
     pydantic.BaseModel
         An instance of ``model``.
+
+    Raises
+    ------
+    SidecarFormatError
+        If the file was written in a newer format than :data:`SIDECAR_FORMAT`.
     """
     p = Path(path)
     if not p.exists():
         return model()
     data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    if isinstance(data, dict):
+        data = dict(data)
+        check_format(data.pop("format", SIDECAR_FORMAT), p)
     return model.model_validate(data)
+
+
+def check_format(version: object, path: str | os.PathLike) -> None:
+    """Raise :class:`SidecarFormatError` unless ``version`` is a format this version reads.
+
+    Parameters
+    ----------
+    version : object
+        The ``format:`` value of a sidecar.
+    path : path-like
+        The sidecar, for the error message.
+    """
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise SidecarFormatError(f"{path}: invalid sidecar format {version!r}")
+    if version > SIDECAR_FORMAT:
+        raise SidecarFormatError(
+            f"{path} was written by a newer imzDesk (sidecar format {version}); "
+            f"this version reads format {SIDECAR_FORMAT}, upgrade imzdesk to read it"
+        )

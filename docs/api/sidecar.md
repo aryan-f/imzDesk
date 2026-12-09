@@ -7,7 +7,8 @@ Human-readable sidecar files stored next to images.
 For an image `<dir>/<stem>.imzML`, everything imzDesk persists lives in
 `<dir>/.imzDesk/` and is named after the stem (see `SidecarPaths`).
 YAML files are UTF-8 and validated with pydantic; arrays are `.npy`. All
-writes are atomic, so a crash never leaves a half-written file.
+writes are atomic, so a crash never leaves a half-written file. Every YAML
+file records the `SIDECAR_FORMAT` it was written in.
 
 ## `BACKGROUND` {#background}
 
@@ -26,6 +27,16 @@ Name of the class with label value `BACKGROUND`.
 Value: `'.imzDesk'`
 
 Name of the hidden directory that holds sidecar files, next to the images.
+
+## `SIDECAR_FORMAT` {#sidecar_format}
+
+Value: `1`
+
+Format version written as `format:` at the top of every YAML sidecar.
+
+It changes only when a change would mislead readers of the current format,
+together with the major version of imzDesk. Files without the field were
+written before it existed and read as format 1.
 
 ## `UNLABELED` {#unlabeled}
 
@@ -186,6 +197,14 @@ one.
 
 - **`links`** : `list of OpticalLink` — Most recently selected first: `links[0]` is the optical image shown with the MSI.
 
+## `SidecarFormatError` {#sidecarformaterror}
+
+```python
+class SidecarFormatError()  # bases: ValueError
+```
+
+A sidecar was written in a newer format than this version of imzDesk reads.
+
 ## `SidecarPaths` {#sidecarpaths}
 
 ```python
@@ -289,6 +308,19 @@ never observe a half-written file. Missing parent directories are created.
 - **`path`** : `path-like` — Final destination.
 - **`write`** : `callable` — Called with the temporary path to write to.
 
+## `check_format()` {#check_format}
+
+```python
+check_format(version: object, path: str | os.PathLike) -> None
+```
+
+Raise `SidecarFormatError` unless `version` is a format this version reads.
+
+**Parameters**
+
+- **`version`** : `object` — The `format:` value of a sidecar.
+- **`path`** : `path-like` — The sidecar, for the error message.
+
 ## `load_yaml()` {#load_yaml}
 
 ```python
@@ -305,6 +337,10 @@ Read and validate a YAML file, returning defaults if it does not exist.
 **Returns**
 
 - `pydantic.BaseModel` — An instance of `model`.
+
+**Raises**
+
+- `SidecarFormatError` — If the file was written in a newer format than `SIDECAR_FORMAT`.
 
 ## `save_array()` {#save_array}
 
@@ -326,6 +362,8 @@ save_yaml(model: BaseModel, path: str | os.PathLike) -> None
 ```
 
 Atomically write a pydantic model as UTF-8 YAML.
+
+The file starts with `format:` `SIDECAR_FORMAT`.
 
 **Parameters**
 

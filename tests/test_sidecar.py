@@ -5,6 +5,7 @@ from pydantic import ValidationError
 
 from imzdesk.sidecar import (
     SIDECAR_DIR,
+    SIDECAR_FORMAT,
     UNLABELED,
     Crop,
     ImageMetadata,
@@ -12,6 +13,7 @@ from imzdesk.sidecar import (
     LabelSet,
     OpticalLink,
     OpticalLinks,
+    SidecarFormatError,
     SidecarPaths,
     atomic_write,
     load_yaml,
@@ -36,11 +38,26 @@ def test_yaml_roundtrip_unicode(tmp_path):
     m = ImageMetadata(subject_id="P-01", fields={"organ": "kidney", "note": "µm-scale"})
     save_yaml(m, tmp_path / "m.yaml")
     text = (tmp_path / "m.yaml").read_text(encoding="utf-8")
-    assert text.startswith("subject_id:") and "µm" in text
+    assert text.startswith(f"format: {SIDECAR_FORMAT}\nsubject_id:") and "µm" in text
     assert load_yaml(ImageMetadata, tmp_path / "m.yaml") == m
     assert load_yaml(ImageMetadata, tmp_path / "missing.yaml") == ImageMetadata()
     (tmp_path / "empty.yaml").write_text("")
     assert load_yaml(ImageMetadata, tmp_path / "empty.yaml") == ImageMetadata()
+
+
+def test_sidecar_format(tmp_path):
+    path = tmp_path / "m.yaml"
+    path.write_text("subject_id: a\n")  # written before the field existed
+    assert load_yaml(ImageMetadata, path).subject_id == "a"
+    path.write_text(f"format: {SIDECAR_FORMAT}\nsubject_id: a\n")
+    assert load_yaml(ImageMetadata, path).subject_id == "a"
+    path.write_text(f"format: {SIDECAR_FORMAT + 1}\nsubject_id: a\n")
+    with pytest.raises(SidecarFormatError, match="newer imzDesk"):
+        load_yaml(ImageMetadata, path)
+    for bad in ("0", "one", "true"):
+        path.write_text(f"format: {bad}\nsubject_id: a\n")
+        with pytest.raises(SidecarFormatError, match="invalid"):
+            load_yaml(ImageMetadata, path)
 
 
 def test_unknown_keys_are_ignored(tmp_path):

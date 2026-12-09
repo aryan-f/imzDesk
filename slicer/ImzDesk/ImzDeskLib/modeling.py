@@ -27,7 +27,7 @@ import yaml
 from pydantic import BaseModel, Field, model_validator
 
 from imzdesk import UNLABELED, Image
-from imzdesk.sidecar import SIDECAR_DIR, atomic_write, save_array, save_yaml
+from imzdesk.sidecar import SIDECAR_DIR, atomic_write, check_format, save_array, save_yaml
 
 from .cache import ImageCache, open_image
 from .features import binned
@@ -435,6 +435,7 @@ class ExperimentResult:
         """Read a run written by :meth:`save`."""
         d = Path(directory)
         raw = yaml.safe_load((d / "spec.yaml").read_text("utf-8"))
+        check_format(raw.pop("format", 1), d / "spec.yaml")
         raw.setdefault("standardize_bins", True)  # runs from before the option were standardised
         raw.setdefault("spread_subjects", False)  # ... and drew pixels at random
         spec = ExperimentSpec.model_validate(raw)
