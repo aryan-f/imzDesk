@@ -58,6 +58,24 @@ def test_sampling():
     assert balance_classes([]).size == 0 and sample_shots([], 3).size == 0
 
 
+def test_sampling_spreads_over_subjects():
+    # class 1: subject "a" has 90 pixels, "b" to "e" 1 to 4 each; class 2: 5 pixels of "a"
+    groups = np.array(["a"] * 90 + ["b"] + ["c"] * 2 + ["d"] * 3 + ["e"] * 4 + ["a"] * 5)
+    y = np.array([1] * 100 + [2] * 5)
+    for seed in range(20):
+        keep = sample_shots(y, 5, seed, groups)
+        assert np.bincount(y[keep]).tolist() == [0, 5, 5]
+        assert sorted(groups[keep][y[keep] == 1]) == ["a", "b", "c", "d", "e"]
+        assert keep.tolist() == np.sort(keep).tolist()
+    # more shots than subjects: every subject gives one per pass until it runs out
+    keep = sample_shots(y, 8, 0, groups)
+    counts = {s: int(np.sum(groups[keep][y[keep] == 1] == s)) for s in "abcde"}
+    assert counts["b"] == 1 and sorted(counts.values()) == [1, 1, 2, 2, 2]
+    assert sample_shots(y, 500, 0, groups).size == y.size  # small classes are taken whole
+    assert np.bincount(y[balance_classes(y, 0, groups)]).tolist() == [0, 5, 5]
+    assert sample_shots(y, 3, 1, groups).tolist() == sample_shots(y, 3, 1, groups).tolist()
+
+
 def test_pipeline_params():
     model = make_pca_lda("max", 1.0)
     norm = model.named_steps["normalize"]
@@ -237,15 +255,18 @@ def test_standardised_bins(workspace):
     assert ExperimentResult.load(result.directory).spec.standardize_bins
 
 
-def test_runs_from_before_the_standardisation_option_load_standardised(workspace):
+def test_runs_from_before_the_options_load_as_they_ran(workspace):
     root, paths = workspace
     spec = ExperimentSpec(images=list(paths), classes=[1, 2])
     result = Experiment(spec, paths, runs_dir(root)).run()
     stored = result.directory / "spec.yaml"
     text = stored.read_text("utf-8")
     assert "standardize_bins: false" in text
-    stored.write_text(text.replace("standardize_bins: false\n", ""), "utf-8")
-    assert ExperimentResult.load(result.directory).spec.standardize_bins
+    assert "spread_subjects: true" in text
+    text = text.replace("standardize_bins: false\n", "").replace("spread_subjects: true\n", "")
+    stored.write_text(text, "utf-8")
+    loaded = ExperimentResult.load(result.directory).spec
+    assert loaded.standardize_bins and not loaded.spread_subjects
 
 
 def test_list_runs_skips_broken(tmp_path):

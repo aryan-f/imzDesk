@@ -38,10 +38,16 @@ an image view. The inspector holds the form for a new experiment.
    made before this option existed were standardised.
 5. Choose the training pixels:
    - **Few-shot**: tick it to train on at most this many pixels per class,
-     drawn at random from all the training images together. Untick it to train
-     on every labeled pixel again.
+     drawn from all the training images together. Untick it to train on every
+     labeled pixel again.
    - **Balance classes**: train on as many pixels of every class as the rarest
      class has.
+   - **Spread over subjects** (on by default): draw every class's pixels from
+     each training subject in turn, in a random order reshuffled after every
+     round, so that 5 pixels per class come from 5 different subjects however
+     large each one's labeled region is. Unticked, pixels are drawn at random
+     from all subjects together, and a few shots may all come from one or two
+     of them. Runs made before this option existed drew at random.
    - **Repeats**: with few-shot or balanced training, the number of random
      draws of the training pixels per fold. Each draw trains and evaluates its
      own model: 10 draws over 5 folds make 50 models.

@@ -331,6 +331,14 @@ class ModelingSetupPage(Page):
         self.balance_check = qt.QCheckBox(_("Balance classes"))
         self.balance_check.toolTip = _("Subsample every class to the size of the rarest")
         mf.addRow("", self.balance_check)
+        self.spread_check = qt.QCheckBox(_("Spread over subjects"))
+        self.spread_check.checked = True
+        self.spread_check.toolTip = _(
+            "Draw the training pixels of every class from each training subject in turn, "
+            "so a few pixels come from as many subjects as possible. "
+            "Unchecked, they are drawn at random from all subjects together."
+        )
+        mf.addRow("", self.spread_check)
         self.repeats_spin = int_spin(1, 1000, 1)
         self.repeats_spin.suffix = _(" draws")
         self.repeats_spin.toolTip = _(
@@ -452,6 +460,7 @@ class ModelingSetupPage(Page):
     def _on_sampling(self) -> None:
         self.shots_spin.enabled = self.shots_check.checked
         self.repeats_spin.enabled = self.shots_check.checked or self.balance_check.checked
+        self.spread_check.enabled = self.repeats_spin.enabled
 
     def _check_all(self, on: bool) -> None:
         for r in range(self.images.rowCount):
@@ -497,6 +506,7 @@ class ModelingSetupPage(Page):
             standardize_bins=self.standardize_check.checked,
             shots=self.shots_spin.value if self.shots_check.checked else None,
             balance=self.balance_check.checked,
+            spread_subjects=self.spread_check.checked,
             repeats=self.repeats_spin.value if sampled else 1,
             seed=self.seed_spin.value,
         )
@@ -528,6 +538,7 @@ class ModelingSetupPage(Page):
         if spec.shots is not None:
             self.shots_spin.value = spec.shots
         self.balance_check.checked = spec.balance
+        self.spread_check.checked = spec.spread_subjects
         self.repeats_spin.value = spec.repeats
         self.seed_spin.value = spec.seed
         self._on_sampling()
@@ -852,6 +863,8 @@ class Dashboard(qt.QWidget):
             parts.append(_("{n} pixels per class").format(n=spec.shots))
         if spec.balance:
             parts.append(_("balanced"))
+        if (spec.shots or spec.balance) and spec.spread_subjects:
+            parts.append(_("spread over subjects"))
         if spec.repeats > 1:
             parts.append(_("{n} draws").format(n=spec.repeats))
         if spec.unseen:

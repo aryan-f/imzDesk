@@ -2775,12 +2775,17 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         # few-shot with repeated draws, Background left out of training
         self.assertIsNone(spec.shots)
         self.assertFalse(page.shots_spin.enabled or page.repeats_spin.enabled)
+        self.assertFalse(page.spread_check.enabled)
+        self.assertTrue(page.spread_check.checked and spec.spread_subjects)
         page.shots_check.checked = True
         page.shots_spin.value = 25
         page.repeats_spin.value = 4
+        self.assertTrue(page.spread_check.enabled)
+        page.spread_check.checked = False
         page.classes.item(0, 1).setCheckState(qt.Qt.Unchecked)
         spec = page.spec()
         self.assertEqual((spec.shots, spec.repeats, spec.unseen), (25, 4, [settings.classes[0].id]))
+        self.assertFalse(spec.spread_subjects)
         self.assertEqual(len(spec.classes), 3)
         page.shots_check.checked = False  # back to every pixel
         self.assertEqual((page.spec().shots, page.spec().repeats), (None, 1))

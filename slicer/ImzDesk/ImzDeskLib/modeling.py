@@ -108,6 +108,11 @@ class ExperimentSpec(BaseModel):
         (over all training images together); ``None`` trains on all of them.
     balance : bool
         Train on as many pixels of every class as the rarest class has.
+    spread_subjects : bool
+        Draw few-shot and balanced training pixels round-robin over the
+        training subjects (see :func:`sample_shots`) rather than at random from
+        all of them. Runs stored before this option existed drew at random and
+        load with it off.
     repeats : int
         Random draws of the training pixels per fold, each training and
         evaluating a model; needs ``shots`` or ``balance``.
@@ -130,6 +135,7 @@ class ExperimentSpec(BaseModel):
     probe: ProbeSpec = Field(default_factory=ProbeSpec)
     shots: int | None = Field(default=None, ge=1)
     balance: bool = False
+    spread_subjects: bool = True
     repeats: int = Field(default=1, ge=1)
     seed: int = 0
 
@@ -220,23 +226,64 @@ def make_linear_probe(C: float = 1.0, *, standardize: bool = True, max_iter: int
     return Pipeline(steps)
 
 
-def sample_shots(y: np.typing.ArrayLike, shots: int, seed: int = 0) -> np.ndarray:
-    """Sorted indices of at most ``shots`` random samples of every class."""
+def sample_shots(
+    y: np.typing.ArrayLike,
+    shots: int,
+    seed: int = 0,
+    groups: np.typing.ArrayLike | None = None,
+) -> np.ndarray:
+    """Sorted indices of at most ``shots`` random samples of every class.
+
+    Parameters
+    ----------
+    y : array-like of shape (n,)
+        Class of every sample.
+    shots : int
+        Samples drawn per class (all of a class when it has fewer).
+    seed : int
+        Seed of the draw.
+    groups : array-like of shape (n,), optional
+        Subject of every sample. When given, every class is drawn round-robin
+        over its subjects in random order (one sample from each in turn, the
+        order reshuffled after every pass), so a few shots come from as many
+        subjects as possible however unequal their pixel counts. Otherwise
+        samples are drawn at random from the whole class.
+    """
     y = np.asarray(y)
     rng = np.random.default_rng(seed)
     picks = []
     for c in np.unique(y):
         idx = np.flatnonzero(y == c)
-        picks.append(rng.choice(idx, size=min(shots, idx.size), replace=False))
+        n = min(shots, idx.size)
+        if groups is None:
+            picks.append(rng.choice(idx, size=n, replace=False))
+            continue
+        g = np.asarray(groups)[idx]
+        pools = {s: list(rng.permutation(idx[g == s])) for s in np.unique(g)}
+        order = list(rng.permutation(sorted(pools)))
+        chosen: list[int] = []
+        while len(chosen) < n:
+            for s in order:
+                if pools[s]:
+                    chosen.append(int(pools[s].pop()))
+                    if len(chosen) == n:
+                        break
+            order = list(rng.permutation(order))
+        picks.append(np.asarray(chosen, np.int64))
     return np.sort(np.concatenate(picks)) if picks else np.empty(0, np.int64)
 
 
-def balance_classes(y: np.typing.ArrayLike, seed: int = 0) -> np.ndarray:
-    """Sorted indices of as many random samples of every class as the rarest has."""
+def balance_classes(
+    y: np.typing.ArrayLike, seed: int = 0, groups: np.typing.ArrayLike | None = None
+) -> np.ndarray:
+    """Sorted indices of as many samples of every class as the rarest has.
+
+    ``groups`` spreads the draw over subjects as in :func:`sample_shots`.
+    """
     y = np.asarray(y)
     if not y.size:
         return np.empty(0, np.int64)
-    return sample_shots(y, int(np.unique(y, return_counts=True)[1].min()), seed)
+    return sample_shots(y, int(np.unique(y, return_counts=True)[1].min()), seed, groups)
 
 
 def _finite(v: float) -> float | None:
@@ -389,6 +436,7 @@ class ExperimentResult:
         d = Path(directory)
         raw = yaml.safe_load((d / "spec.yaml").read_text("utf-8"))
         raw.setdefault("standardize_bins", True)  # runs from before the option were standardised
+        raw.setdefault("spread_subjects", False)  # ... and drew pixels at random
         spec = ExperimentSpec.model_validate(raw)
         data = yaml.safe_load((d / "report.yaml").read_text("utf-8"))
         meta_path = d / "meta.yaml"
@@ -573,16 +621,18 @@ class Experiment:
         draws = spec.repeats
         span = 0.6 / (len(splits) * draws)
         for fi, (train, test) in enumerate(splits):
-            X_parts, y_parts = [], []
+            X_parts, y_parts, g_parts = [], [], []
             for i in train:
                 idx, y = labeled[i]
                 use = np.isin(y, trained)
                 if use.any():
                     X_parts.append(np.asarray(features[i][idx[use]]))
                     y_parts.append(y[use])
+                    g_parts.append(np.full(int(use.sum()), subjects[i], dtype=object))
             if not y_parts:
                 raise ValueError(f"fold {fi + 1}: no labeled training pixels")
             X_fold, y_fold = np.concatenate(X_parts), np.concatenate(y_parts)
+            g_fold = np.concatenate(g_parts) if spec.spread_subjects else None
             for r in range(draws):
                 base = 0.4 + span * (fi * draws + r)
                 tag = f"Fold {fi + 1}/{len(splits)}"
@@ -590,12 +640,13 @@ class Experiment:
                     tag += f", draw {r + 1}/{draws}"
                 report(base, f"{tag}: training")
                 seed = spec.seed + fi + r * len(splits)
-                X_train, y_train = X_fold, y_fold
+                X_train, y_train, g_train = X_fold, y_fold, g_fold
                 if spec.shots is not None:
-                    keep = sample_shots(y_train, spec.shots, seed)
+                    keep = sample_shots(y_train, spec.shots, seed, g_train)
                     X_train, y_train = X_train[keep], y_train[keep]
+                    g_train = None if g_train is None else g_train[keep]
                 if spec.balance:
-                    keep = balance_classes(y_train, seed)
+                    keep = balance_classes(y_train, seed, g_train)
                     X_train, y_train = X_train[keep], y_train[keep]
                 if np.unique(y_train).size < 2:
                     raise ValueError(f"fold {fi + 1}: training pixels cover fewer than two classes")
