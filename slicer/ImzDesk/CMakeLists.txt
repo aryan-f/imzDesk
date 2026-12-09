@@ -11,8 +11,10 @@ set(MODULE_PYTHON_SCRIPTS
   ImzDeskLib/foundation.py
   ImzDeskLib/geometry.py
   ImzDeskLib/jobs.py
+  ImzDeskLib/locks.py
   ImzDeskLib/metrics.py
   ImzDeskLib/modeling.py
+  ImzDeskLib/probing.py
   ImzDeskLib/processing.py
   ImzDeskLib/registration.py
   ImzDeskLib/selection.py
@@ -31,6 +33,7 @@ set(MODULE_PYTHON_SCRIPTS
   ImzDeskWidgets/metadata.py
   ImzDeskWidgets/modeling.py
   ImzDeskWidgets/optical.py
+  ImzDeskWidgets/probing.py
   ImzDeskWidgets/rgb.py
   ImzDeskWidgets/shell.py
   ImzDeskWidgets/spectrum.py
