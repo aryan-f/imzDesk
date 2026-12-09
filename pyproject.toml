@@ -4,7 +4,7 @@ version = "1.0.0"
 description = "Read imzML mass spectrometry images together with their imzDesk annotations, metadata and registrations."
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE.txt"]
 requires-python = ">=3.12"
 dependencies = [
     "numpy>=2",

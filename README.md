@@ -6,7 +6,7 @@
 [![PyPI](https://img.shields.io/pypi/v/imzdesk?logo=pypi&logoColor=white)](https://pypi.org/project/imzdesk/)
 [![Python](https://img.shields.io/pypi/pyversions/imzdesk?logo=python&logoColor=white)](https://pypi.org/project/imzdesk/)
 [![3D Slicer](https://img.shields.io/badge/3D%20Slicer-5.12%2B-1F65B0)](https://www.slicer.org/)
-[![License](https://img.shields.io/github/license/aryan-f/imzDesk)](LICENSE)
+[![License](https://img.shields.io/github/license/aryan-f/imzDesk)](LICENSE.txt)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
 
@@ -103,4 +103,4 @@ version in `pyproject.toml`.
 
 ## License
 
-[Apache 2.0](LICENSE)
+[Apache 2.0](LICENSE.txt)
