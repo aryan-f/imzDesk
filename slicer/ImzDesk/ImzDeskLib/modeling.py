@@ -31,7 +31,14 @@ from imzdesk.sidecar import SIDECAR_DIR, atomic_write, save_array, save_yaml
 
 from .cache import ImageCache, open_image
 from .features import binned
-from .metrics import SegmentationReport, segmentation_report
+from .metrics import (
+    SegmentationReport,
+    Spread,
+    mean_sd,
+    segmentation_report,
+    spread,
+    unseen_auroc,
+)
 from .processing import normalize
 
 log = logging.getLogger(__name__)
@@ -77,6 +84,10 @@ class ExperimentSpec(BaseModel):
         Hold-out only: images used for evaluation; the rest train.
     classes : list of int
         Class ids to model; pixels of other classes are ignored.
+    unseen : list of int
+        Classes among ``classes`` left out of training. Their pixels are still
+        evaluated: the model cannot predict them, but how unsure it is of them
+        shows whether it can tell they are unknown (:attr:`FoldResult.auroc`).
     bin_width : float
         m/z bin width in Da.
     mz_range : tuple of float or None
@@ -88,9 +99,13 @@ class ExperimentSpec(BaseModel):
     probe : ProbeSpec
         Linear-probe settings.
     shots : int or None
-        Few-shot training: at most this many pixels per class.
+        Few-shot training: at most this many training pixels per class
+        (over all training images together); ``None`` trains on all of them.
     balance : bool
         Train on as many pixels of every class as the rarest class has.
+    repeats : int
+        Random draws of the training pixels per fold, each training and
+        evaluating a model; needs ``shots`` or ``balance``.
     seed : int
         Seed for sampling.
     """
@@ -101,6 +116,7 @@ class ExperimentSpec(BaseModel):
     k: int = Field(default=5, ge=2)
     test_images: list[str] = Field(default_factory=list)
     classes: list[int]
+    unseen: list[int] = Field(default_factory=list)
     bin_width: float = Field(default=1.0, gt=0)
     mz_range: tuple[float, float] | None = None
     normalization: Literal["tic", "rms", "max", "none"] = "tic"
@@ -108,7 +124,13 @@ class ExperimentSpec(BaseModel):
     probe: ProbeSpec = Field(default_factory=ProbeSpec)
     shots: int | None = Field(default=None, ge=1)
     balance: bool = False
+    repeats: int = Field(default=1, ge=1)
     seed: int = 0
+
+    @property
+    def trained_classes(self) -> list[int]:
+        """The classes the model learns: :attr:`classes` but :attr:`unseen`."""
+        return [c for c in self.classes if c not in self.unseen]
 
     @model_validator(mode="after")
     def _check(self) -> ExperimentSpec:
@@ -116,6 +138,12 @@ class ExperimentSpec(BaseModel):
             raise ValueError("select at least two classes")
         if len(set(self.images)) != len(self.images):
             raise ValueError("duplicate images")
+        if not set(self.unseen) <= set(self.classes):
+            raise ValueError("classes left out of training must be among the classes")
+        if len(set(self.trained_classes)) < 2:
+            raise ValueError("train on at least two classes")
+        if self.repeats > 1 and self.shots is None and not self.balance:
+            raise ValueError("repeated draws need few-shot or balanced training")
         if self.validation == "holdout":
             if not self.test_images:
                 raise ValueError("hold-out needs test images")
@@ -199,13 +227,36 @@ def balance_classes(y: np.typing.ArrayLike, seed: int = 0) -> np.ndarray:
     return sample_shots(y, int(np.unique(y, return_counts=True)[1].min()), seed)
 
 
+def _finite(v: float) -> float | None:
+    return float(v) if np.isfinite(v) else None
+
+
 def _file_id(image_id: str) -> str:
     return image_id.replace("/", "__")
 
 
 @dataclass
 class FoldResult:
-    """One train/evaluate round."""
+    """One train/evaluate round: a fold, and one draw of its training pixels.
+
+    Attributes
+    ----------
+    index : int
+        Fold.
+    train, test : list of str
+        Image ids.
+    report : SegmentationReport
+        Over every class of the spec, the untrained ones included.
+    n_components : int
+        PCA components, or embedding dimensions.
+    n_train : int
+        Training pixels.
+    repeat : int
+        Draw of the training pixels.
+    auroc : float or None
+        With untrained classes: how well the model's doubt tells their pixels
+        from those of the trained classes (:func:`ImzDeskLib.metrics.unseen_auroc`).
+    """
 
     index: int
     train: list[str]
@@ -213,6 +264,8 @@ class FoldResult:
     report: SegmentationReport
     n_components: int
     n_train: int
+    repeat: int = 0
+    auroc: float | None = None
 
 
 @dataclass
@@ -235,6 +288,20 @@ class ExperimentResult:
     def title(self) -> str:
         """Display name, or the id."""
         return self.name or self.id
+
+    def trained(self, report: SegmentationReport) -> SegmentationReport:
+        """``report`` over the trained classes only (pixels of untrained classes dropped)."""
+        return report.restricted(self.spec.trained_classes) if self.spec.unseen else report
+
+    def spread(self) -> Spread:
+        """Mean ± standard deviation over the folds and draws, of the trained classes."""
+        return spread([self.trained(f.report) for f in self.folds])
+
+    def auroc(self) -> tuple[float, float]:
+        """Mean and standard deviation of :attr:`FoldResult.auroc` (``nan`` if undefined)."""
+        values = [f.auroc for f in self.folds if f.auroc is not None]
+        mean, sd = mean_sd(np.array(values if values else [np.nan]))
+        return float(mean), float(sd)
 
     def prediction_path(self, image_id: str) -> Path:
         """Stored prediction raster of an image."""
@@ -268,6 +335,8 @@ class ExperimentResult:
                     "test": f.test,
                     "n_components": f.n_components,
                     "n_train": f.n_train,
+                    "repeat": f.repeat,
+                    **({"auroc": _finite(f.auroc)} if f.auroc is not None else {}),
                     "report": f.report.to_dict(),
                 }
                 for f in self.folds
@@ -319,6 +388,14 @@ class ExperimentResult:
                 report=SegmentationReport.from_dict(f["report"]),
                 n_components=f["n_components"],
                 n_train=f["n_train"],
+                repeat=f.get("repeat", 0),
+                auroc=(
+                    None
+                    if "auroc" not in f
+                    else float("nan")
+                    if f["auroc"] is None
+                    else float(f["auroc"])
+                ),
             )
             for f in data["folds"]
         ]
@@ -470,73 +547,97 @@ class Experiment:
         for i, img in images.items():
             sel, y = img.labeled_pixels()
             keep = np.isin(y, spec.classes)
-            labeled[i] = (sel.indices[keep], y[keep])
+            idx, y = sel.indices[keep], y[keep]
+            order = np.argsort(idx)
+            labeled[i] = (idx[order], y[order])
+        trained = spec.trained_classes
 
         run_id = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
         run_path = self.runs / run_id
         folds: list[FoldResult] = []
-        per_image: dict[str, SegmentationReport] = {}
-        span = 0.6 / len(splits)
+        image_reports: dict[str, list[SegmentationReport]] = {}
+        draws = spec.repeats
+        span = 0.6 / (len(splits) * draws)
         for fi, (train, test) in enumerate(splits):
-            base = 0.4 + span * fi
-            tag = f"Fold {fi + 1}/{len(splits)}"
-            report(base, f"{tag}: training")
             X_parts, y_parts = [], []
             for i in train:
                 idx, y = labeled[i]
-                if idx.size:
-                    X_parts.append(np.asarray(features[i][np.sort(idx)]))
-                    y_parts.append(y[np.argsort(idx)])
+                use = np.isin(y, trained)
+                if use.any():
+                    X_parts.append(np.asarray(features[i][idx[use]]))
+                    y_parts.append(y[use])
             if not y_parts:
                 raise ValueError(f"fold {fi + 1}: no labeled training pixels")
-            X_train, y_train = np.concatenate(X_parts), np.concatenate(y_parts)
-            if spec.shots is not None:
-                keep = sample_shots(y_train, spec.shots, spec.seed + fi)
-                X_train, y_train = X_train[keep], y_train[keep]
-            if spec.balance:
-                keep = balance_classes(y_train, spec.seed + fi)
-                X_train, y_train = X_train[keep], y_train[keep]
-            if np.unique(y_train).size < 2:
-                raise ValueError(f"fold {fi + 1}: training pixels cover fewer than two classes")
-            if spec.method == "probe":
-                p = spec.probe
-                model = make_linear_probe(p.C, standardize=p.standardize, max_iter=p.max_iter)
-            else:
-                model = make_pca_lda(spec.normalization, spec.pca_variance)
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                model.fit(X_train, y_train)
+            X_fold, y_fold = np.concatenate(X_parts), np.concatenate(y_parts)
+            for r in range(draws):
+                base = 0.4 + span * (fi * draws + r)
+                tag = f"Fold {fi + 1}/{len(splits)}"
+                if draws > 1:
+                    tag += f", draw {r + 1}/{draws}"
+                report(base, f"{tag}: training")
+                seed = spec.seed + fi + r * len(splits)
+                X_train, y_train = X_fold, y_fold
+                if spec.shots is not None:
+                    keep = sample_shots(y_train, spec.shots, seed)
+                    X_train, y_train = X_train[keep], y_train[keep]
+                if spec.balance:
+                    keep = balance_classes(y_train, seed)
+                    X_train, y_train = X_train[keep], y_train[keep]
+                if np.unique(y_train).size < 2:
+                    raise ValueError(f"fold {fi + 1}: training pixels cover fewer than two classes")
+                model = self._model()
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    model.fit(X_train, y_train)
 
-            fold_true, fold_pred = [], []
-            for j, i in enumerate(test):
-                img = images[i]
-                report(base + span * (0.5 + 0.5 * j / len(test)), f"{tag}: predicting {img.name}")
-                pred = self._predict(model, features[i])
-                if save:
-                    raster = img.raster(pred, fill=UNLABELED).astype(np.uint8)
-                    raster[~img.crop_mask] = UNLABELED
-                    save_array(raster, run_path / "predictions" / f"{_file_id(i)}.npy")
-                idx, y = labeled[i]
-                if idx.size:
-                    per_image[i] = segmentation_report(y, pred[idx], spec.classes)
+                fold_true, fold_pred, fold_doubt = [], [], []
+                for j, i in enumerate(test):
+                    img = images[i]
+                    report(
+                        base + span * (0.5 + 0.5 * j / len(test)),
+                        f"{tag}: predicting {img.name}",
+                    )
+                    idx, y = labeled[i]
+                    if save and r == 0:  # the first draw's predictions are stored
+                        pred = self._predict(model, features[i])
+                        raster = img.raster(pred, fill=UNLABELED).astype(np.uint8)
+                        raster[~img.crop_mask] = UNLABELED
+                        save_array(raster, run_path / "predictions" / f"{_file_id(i)}.npy")
+                        pred = pred[idx]
+                    elif idx.size:
+                        pred = self._predict(model, features[i][idx])
+                    if not idx.size:
+                        continue
+                    image_reports.setdefault(i, []).append(
+                        segmentation_report(y, pred, spec.classes)
+                    )
                     fold_true.append(y)
-                    fold_pred.append(pred[idx])
-            t = np.concatenate(fold_true) if fold_true else np.empty(0, np.uint8)
-            p = np.concatenate(fold_pred) if fold_pred else np.empty(0, np.uint8)
-            folds.append(
-                FoldResult(
-                    index=fi,
-                    train=train,
-                    test=test,
-                    report=segmentation_report(t, p, spec.classes),
-                    n_components=(
-                        int(model.named_steps["pca"].n_components_)
-                        if "pca" in model.named_steps
-                        else int(X_train.shape[1])
-                    ),
-                    n_train=int(y_train.size),
+                    fold_pred.append(pred)
+                    if spec.unseen:
+                        fold_doubt.append(self._doubt(model, features[i][idx]))
+                t = np.concatenate(fold_true) if fold_true else np.empty(0, np.uint8)
+                p = np.concatenate(fold_pred) if fold_pred else np.empty(0, np.uint8)
+                auroc = None
+                if spec.unseen:
+                    doubt = np.concatenate(fold_doubt) if fold_doubt else np.empty(0)
+                    auroc = unseen_auroc(np.isin(t, spec.unseen), doubt)
+                folds.append(
+                    FoldResult(
+                        index=fi,
+                        train=train,
+                        test=test,
+                        report=segmentation_report(t, p, spec.classes),
+                        n_components=(
+                            int(model.named_steps["pca"].n_components_)
+                            if "pca" in model.named_steps
+                            else int(X_train.shape[1])
+                        ),
+                        n_train=int(y_train.size),
+                        repeat=r,
+                        auroc=auroc,
+                    )
                 )
-            )
+        per_image = {i: sum(reps[1:], reps[0]) for i, reps in image_reports.items()}
         pooled = folds[0].report
         for f in folds[1:]:
             pooled = pooled + f.report
@@ -618,9 +719,38 @@ class Experiment:
                 pass
         return out
 
+    def _model(self):
+        spec = self.spec
+        if spec.method == "probe":
+            p = spec.probe
+            return make_linear_probe(p.C, standardize=p.standardize, max_iter=p.max_iter)
+        return make_pca_lda(spec.normalization, spec.pca_variance)
+
     @staticmethod
     def _predict(model, X: np.ndarray, step: int = 50_000) -> np.ndarray:
         out = np.empty(X.shape[0], np.uint8)
         for s in range(0, X.shape[0], step):
             out[s : s + step] = model.predict(np.asarray(X[s : s + step]))
+        return out
+
+    def _doubt(self, model, X: np.ndarray, step: int = 50_000) -> np.ndarray:
+        """How unsure the model is of each prediction.
+
+        The log odds of the other classes against the predicted one, from the
+        model's class probabilities: LDA posteriors, or the one-vs-rest
+        logistic probabilities. Computed from the decision function so that
+        confident predictions do not all round to a probability of 1.
+        """
+        from scipy.special import log_expit, logsumexp
+
+        out = np.empty(X.shape[0])
+        for s in range(0, X.shape[0], step):
+            d = np.asarray(model.decision_function(np.asarray(X[s : s + step])), np.float64)
+            if d.ndim == 1:  # two classes: d is the log odds of the second
+                out[s : s + step] = -np.abs(d)
+                continue
+            if self.spec.method == "probe":
+                d = log_expit(d)  # one-vs-rest probabilities, before normalisation
+            d = np.sort(d, axis=1)
+            out[s : s + step] = logsumexp(d[:, :-1] - d[:, -1:], axis=1)
         return out

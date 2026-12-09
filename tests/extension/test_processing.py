@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 from ImzDeskLib.jobs import Cancelled, JobRunner
-from ImzDeskLib.metrics import SegmentationReport, segmentation_report
+from ImzDeskLib.metrics import SegmentationReport, segmentation_report, spread, unseen_auroc
 from ImzDeskLib.processing import (
     RgbParams,
     apply_lut,
@@ -217,6 +217,41 @@ def test_segmentation_report():
     assert np.isnan(empty.pixel_accuracy) and empty.to_dict()["kappa"] is None
     perfect = segmentation_report([1, 1], [1, 1], [1, 2])
     assert np.isnan(perfect.kappa) and np.isnan(perfect.iou[1])
+    assert perfect.precision.tolist()[0] == 1 and np.isnan(perfect.recall[1])
+
+
+def test_restricted_report_drops_other_classes():
+    r = segmentation_report([1, 2, 3, 3], [1, 1, 1, 2], [1, 2, 3])
+    assert r.precision.tolist()[:2] == [1 / 3, 0] and r.recall.tolist() == [1, 0, 0]
+    seen = r.restricted([1, 2])
+    assert seen.classes == [1, 2] and seen.confusion.tolist() == [[1, 0], [1, 0]]
+    assert seen.pixel_accuracy == 0.5
+
+
+def test_spread_over_reports():
+    a = segmentation_report([1, 1, 2, 2], [1, 1, 2, 2], [1, 2])
+    b = segmentation_report([1, 1, 2, 2], [1, 2, 2, 2], [1, 2])
+    c = segmentation_report([1, 1], [1, 1], [1, 2])  # class 2 undefined
+    s = spread([a, b, c])
+    assert s.n == 3
+    accs = [1, 0.75, 1]
+    assert s.mean["pixel_accuracy"] == pytest.approx(np.mean(accs))
+    assert s.sd["pixel_accuracy"] == pytest.approx(np.std(accs, ddof=1))
+    # per class, undefined values are left out
+    assert s.class_mean["iou"][1] == pytest.approx(np.mean([1, 2 / 3]))
+    assert s.class_sd["iou"][1] == pytest.approx(np.std([1, 2 / 3], ddof=1))
+    one = spread([a])
+    assert one.mean["mean_iou"] == 1 and np.isnan(one.sd["mean_iou"])
+    with pytest.raises(ValueError):
+        spread([])
+    with pytest.raises(ValueError):
+        spread([a, segmentation_report([1], [1], [1, 3])])
+
+
+def test_unseen_auroc():
+    assert unseen_auroc([0, 0, 1, 1], [0.1, 0.2, 0.3, 0.9]) == 1
+    assert unseen_auroc([0, 1], [1, 0]) == 0
+    assert np.isnan(unseen_auroc([1, 1], [0, 1])) and np.isnan(unseen_auroc([], []))
 
 
 def test_jobs_run_report_and_cancel():

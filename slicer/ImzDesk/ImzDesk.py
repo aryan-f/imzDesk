@@ -2745,6 +2745,8 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         settings = ws.settings
         tumour = LabelClass(id=settings.next_class_id(), name="Tumour")
         settings.classes = [*settings.classes, tumour]
+        stroma = LabelClass(id=settings.next_class_id(), name="Stroma")
+        settings.classes = [*settings.classes, stroma]
         ws.save_settings(settings)
         widget.set_mode("modeling")
         self.assertEqual(widget.inspector.current, "experiment")
@@ -2765,6 +2767,22 @@ class ImzDeskTest(ScriptedLoadableModuleTest):
         spec = page.spec()
         self.assertEqual((spec.method, spec.probe.model, spec.probe.C), ("probe", "dreams", 0.5))
         self.assertTrue(boxes["pca-lda"].isHidden() and not boxes["probe"].isHidden())
+        # few-shot with repeated draws, Background left out of training
+        self.assertIsNone(spec.shots)
+        self.assertFalse(page.shots_spin.enabled or page.repeats_spin.enabled)
+        page.shots_check.checked = True
+        page.shots_spin.value = 25
+        page.repeats_spin.value = 4
+        page.classes.item(0, 1).setCheckState(qt.Qt.Unchecked)
+        spec = page.spec()
+        self.assertEqual((spec.shots, spec.repeats, spec.unseen), (25, 4, [settings.classes[0].id]))
+        self.assertEqual(len(spec.classes), 3)
+        page.shots_check.checked = False  # back to every pixel
+        self.assertEqual((page.spec().shots, page.spec().repeats), (None, 1))
+        self.assertFalse(page.repeats_spin.enabled)
+        page.set_spec(spec)
+        self.assertTrue(page.shots_check.checked and page.repeats_spin.enabled)
+        self.assertEqual(page.spec(), spec)
         widget.set_mode("images")
         self.assertEqual(widget.probing_page.list.count, 2)
         widget.next_image()

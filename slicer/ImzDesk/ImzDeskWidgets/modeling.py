@@ -41,6 +41,7 @@ from .style import (
 log = logging.getLogger(__name__)
 
 USE, TEST, NAME, SUBJECT = range(4)
+TRAIN = 1  # column of the classes table: Use, Train, Class
 
 
 def _pct(v) -> str:
@@ -49,6 +50,27 @@ def _pct(v) -> str:
 
 def _num(v) -> str:
     return "—" if v is None or not np.isfinite(v) else f"{v:.3f}"
+
+
+def _finite(v) -> bool:
+    return v is not None and bool(np.isfinite(v))
+
+
+def _pm(mean, sd, percent: bool = True) -> str:
+    """``mean ± sd`` as text; the deviation only when it is defined."""
+    text = _pct(mean) if percent else _num(mean)
+    if _finite(mean) and _finite(sd):
+        text += f" ± {100 * sd:.1f}" if percent else f" ± {sd:.3f}"
+    return text
+
+
+def _pm_html(mean, sd, percent: bool = True) -> str:
+    """:func:`_pm` for a metric card, with a smaller deviation."""
+    text = _pct(mean) if percent else _num(mean)
+    if _finite(mean) and _finite(sd):
+        dev = f"± {100 * sd:.1f}" if percent else f"± {sd:.3f}"
+        text += f'<span style="font-size: 13px; font-weight: 400;"> {dev}</span>'
+    return text
 
 
 def _table(columns, stretch: int = 0) -> qt.QTableWidget:
@@ -77,20 +99,25 @@ def _fit_height(t: qt.QTableWidget) -> None:
 
 
 class _Bar(qt.QWidget):
-    """A value in [0, 1] drawn as a thin bar with its percentage."""
+    """A value in [0, 1] drawn as a thin bar with its percentage.
 
-    def __init__(self, value: float, color: str = ACCENT) -> None:
+    With a standard deviation, a whisker spans ``value ± sd`` and the text shows it.
+    """
+
+    def __init__(self, value: float, color: str = ACCENT, sd: float | None = None) -> None:
         qt.QWidget.__init__(self)
         self.value = value
+        self.sd = sd if _finite(sd) and _finite(value) else None
         self.color = color
-        self.setMinimumWidth(96)
+        self.text_w = 48 if self.sd is None else 92
+        self.setMinimumWidth(48 + self.text_w)
         self.setMinimumHeight(18)
 
     def paintEvent(self, event):
         p = qt.QPainter(self)
         p.setRenderHint(qt.QPainter.Antialiasing)
         w, h = self.width, self.height
-        bar_w = max(w - 52, 10)
+        bar_w = max(w - self.text_w - 4, 10)
         y = h / 2 - 3
         p.setPen(qt.Qt.NoPen)
         p.setBrush(qt.QBrush(qt.QColor(128, 128, 128, 50)))
@@ -98,9 +125,23 @@ class _Bar(qt.QWidget):
         if np.isfinite(self.value):
             p.setBrush(qt.QBrush(qt.QColor(self.color)))
             p.drawRoundedRect(qt.QRectF(0, y, bar_w * max(0.0, min(1.0, self.value)), 6), 3, 3)
-        p.setPen(self.palette.color(qt.QPalette.Text))
+        text = self.palette.color(qt.QPalette.Text)
+        if self.sd is not None:
+            lo, hi = (
+                bar_w * max(0.0, min(1.0, v)) for v in (self.value - self.sd, self.value + self.sd)
+            )
+            pen = qt.QPen(text)
+            pen.setWidthF(1.2)
+            p.setPen(pen)
+            mid = h / 2
+            p.drawLine(qt.QPointF(lo, mid), qt.QPointF(hi, mid))
+            for x in (lo, hi):
+                p.drawLine(qt.QPointF(x, mid - 4), qt.QPointF(x, mid + 4))
+        p.setPen(text)
         p.drawText(
-            qt.QRectF(bar_w + 6, 0, 48, h), qt.Qt.AlignVCenter | qt.Qt.AlignLeft, _pct(self.value)
+            qt.QRectF(bar_w + 6, 0, self.text_w, h),
+            qt.Qt.AlignVCenter | qt.Qt.AlignLeft,
+            _pm(self.value, self.sd),
         )
         p.end()
 
@@ -114,11 +155,26 @@ class _Cards(qt.QWidget):
         self.grid.setContentsMargins(0, 0, 0, 0)
         self.grid.setSpacing(10)
         self.frames = []
+        self.hidden = set()  # isHidden() is also true of cards not shown yet
         self.columns = 0
 
     def add(self, frame) -> None:
         self.frames.append(frame)
-        self._layout(len(self.frames))
+        self.columns = 0
+        self._layout(len(self.shown))
+
+    @property
+    def shown(self) -> list:
+        return [f for i, f in enumerate(self.frames) if i not in self.hidden]
+
+    def set_shown(self, frame, on: bool) -> None:
+        """Show or hide a card; the others close up."""
+        i = self.frames.index(frame)
+        if (i in self.hidden) == on:
+            self.hidden.symmetric_difference_update({i})
+            frame.setVisible(on)
+            self.columns = 0
+            self.resizeEvent(None)
 
     def _layout(self, columns: int) -> None:
         if columns == self.columns:
@@ -126,13 +182,13 @@ class _Cards(qt.QWidget):
         self.columns = columns
         for f in self.frames:
             self.grid.removeWidget(f)
-        for i, f in enumerate(self.frames):
+        for i, f in enumerate(self.shown):
             self.grid.addWidget(f, i // columns, i % columns)
         for c in range(len(self.frames)):
             self.grid.setColumnStretch(c, 1 if c < columns else 0)
 
     def resizeEvent(self, event):
-        n = len(self.frames)
+        n = len(self.shown)
         if n:
             self._layout(n if self.width >= 120 * n else (n + 1) // 2)
 
@@ -163,10 +219,21 @@ class ModelingSetupPage(Page):
         b.addWidget(self.images_hint)
 
         b.addWidget(section(_("Classes")))
-        self.classes = qt.QListWidget()
-        self.classes.setMaximumHeight(110)
-        self.classes.frameShape = qt.QFrame.NoFrame
+        self.classes = _table([_("Use"), _("Train"), _("Class")], 2)
+        self.classes.verticalScrollBarPolicy = qt.Qt.ScrollBarAsNeeded
+        self.classes.selectionMode = qt.QAbstractItemView.NoSelection
+        self.classes.horizontalHeaderItem(TRAIN).setToolTip(
+            _("Untick to leave a class out of training: its pixels are still evaluated")
+        )
         b.addWidget(self.classes)
+        b.addWidget(
+            hint(
+                _(
+                    "Untick Train to keep a class from the model and see whether it can tell "
+                    "that class is unknown."
+                )
+            )
+        )
 
         b.addWidget(section(_("Validation")))
         self.validation = Segmented(
@@ -242,15 +309,30 @@ class ModelingSetupPage(Page):
         self.variance_spin.toolTip = _("Fraction of variance kept by PCA (1 keeps everything)")
         add("pca-lda", _("PCA variance"), self.variance_spin)
         mf = form()
-        self.shots_spin = int_spin(0, 10_000_000, 0, 10)
-        self.shots_spin.specialValueText = _("all")
+        shots_row = qt.QHBoxLayout()
+        shots_row.setContentsMargins(0, 0, 0, 0)
+        self.shots_check = qt.QCheckBox()
+        self.shots_check.toolTip = _("Train on a few random pixels of every class")
+        self.shots_spin = int_spin(1, 10_000_000, 10, 10)
+        self.shots_spin.suffix = _(" px per class")
         self.shots_spin.toolTip = _(
-            "Few-shot training: at most this many pixels per class and image"
+            "Few-shot training: at most this many training pixels per class, "
+            "drawn from all training images together"
         )
-        mf.addRow(_("Pixels per class"), self.shots_spin)
+        shots_row.addWidget(self.shots_check)
+        shots_row.addWidget(self.shots_spin, 1)
+        mf.addRow(_("Few-shot"), shots_row)
         self.balance_check = qt.QCheckBox(_("Balance classes"))
         self.balance_check.toolTip = _("Subsample every class to the size of the rarest")
         mf.addRow("", self.balance_check)
+        self.repeats_spin = int_spin(1, 1000, 1)
+        self.repeats_spin.suffix = _(" draws")
+        self.repeats_spin.toolTip = _(
+            "Random draws of the training pixels per fold, each training and evaluating "
+            "its own model: 10 draws over 5 folds make 50 models. "
+            "Needs few-shot or balanced training."
+        )
+        mf.addRow(_("Repeats"), self.repeats_spin)
         self.seed_spin = int_spin(0, 2**31 - 1, 0)
         mf.addRow(_("Seed"), self.seed_spin)
         b.addLayout(mf)
@@ -276,8 +358,11 @@ class ModelingSetupPage(Page):
         none_button.connect("clicked()", lambda: self._check_all(False))
         self.run_button.connect("clicked()", self._on_run)
         self.cancel_button.connect("clicked()", self._on_cancel)
+        self.shots_check.connect("toggled(bool)", lambda on: self._on_sampling())
+        self.balance_check.connect("toggled(bool)", lambda on: self._on_sampling())
         self._on_validation("kfold")
         self._on_method("pca-lda")
+        self._on_sampling()
 
     @property
     def logic(self):
@@ -289,8 +374,9 @@ class ModelingSetupPage(Page):
         ws = self.logic.workspace if self.logic else None
         checked = {e.id for e, use in self._rows() if use}
         tested = {e.id for e, t in self._tests() if t}
+        old = {cid: (use, train) for cid, use, train in self._class_rows()}
         self.images.setRowCount(0)
-        self.classes.clear()
+        self.classes.setRowCount(0)
         self.entries = []
         if ws is None:
             return
@@ -321,14 +407,20 @@ class ModelingSetupPage(Page):
             if entries
             else _("No labeled images yet: paint some labels first.")
         )
-        for c in ws.settings.classes:
-            item = qt.QListWidgetItem(swatch(c.color), c.name)
-            item.setData(qt.Qt.UserRole, c.id)
-            item.setFlags(qt.Qt.ItemIsUserCheckable | qt.Qt.ItemIsEnabled)
-            item.setCheckState(qt.Qt.Checked)
-            self.classes.addItem(item)
-        row = self.classes.sizeHintForRow(0) if self.classes.count else 22
-        self.classes.setFixedHeight(row * min(8, max(1, self.classes.count)) + 6)
+        for r, c in enumerate(ws.settings.classes):
+            self.classes.insertRow(r)
+            for col, state in zip((USE, TRAIN), old.get(c.id, (True, True)), strict=True):
+                item = qt.QTableWidgetItem()
+                item.setFlags(qt.Qt.ItemIsUserCheckable | qt.Qt.ItemIsEnabled)
+                item.setCheckState(qt.Qt.Checked if state else qt.Qt.Unchecked)
+                self.classes.setItem(r, col, item)
+            name = qt.QTableWidgetItem(swatch(c.color), c.name)
+            name.setFlags(qt.Qt.ItemIsEnabled)
+            name.setData(qt.Qt.UserRole, c.id)
+            self.classes.setItem(r, 2, name)
+        rows = max(1, min(8, self.classes.rowCount))
+        row = self.classes.rowHeight(0) if self.classes.rowCount else 22
+        self.classes.setFixedHeight(self.classes.horizontalHeader().height + row * rows + 4)
         self.run_button.enabled = bool(entries) and self.job is None
 
     def _rows(self):
@@ -342,6 +434,18 @@ class ModelingSetupPage(Page):
             item = self.images.item(r, TEST)
             if item is not None:
                 yield e, item.checkState() == qt.Qt.Checked
+
+    def _class_rows(self):
+        """(class id, used, trained) of every row of the classes table."""
+        for r in range(self.classes.rowCount):
+            name, use, train = (self.classes.item(r, col) for col in (2, USE, TRAIN))
+            if name is not None:
+                checked = [i.checkState() == qt.Qt.Checked for i in (use, train)]
+                yield int(name.data(qt.Qt.UserRole)), *checked
+
+    def _on_sampling(self) -> None:
+        self.shots_spin.enabled = self.shots_check.checked
+        self.repeats_spin.enabled = self.shots_check.checked or self.balance_check.checked
 
     def _check_all(self, on: bool) -> None:
         for r in range(self.images.rowCount):
@@ -367,11 +471,10 @@ class ModelingSetupPage(Page):
                 images.append(e.id)
                 if self.images.item(r, TEST).checkState() == qt.Qt.Checked:
                     test.append(e.id)
-        classes = [
-            int(self.classes.item(i).data(qt.Qt.UserRole))
-            for i in range(self.classes.count)
-            if self.classes.item(i).checkState() == qt.Qt.Checked
-        ]
+        rows = list(self._class_rows())
+        classes = [cid for cid, use, _train in rows if use]
+        unseen = [cid for cid, use, train in rows if use and not train]
+        sampled = self.shots_check.checked or self.balance_check.checked
         holdout = self.validation.value == "holdout"
         return ExperimentSpec(
             method=self.method.value,
@@ -381,11 +484,13 @@ class ModelingSetupPage(Page):
             k=self.k_spin.value,
             test_images=test if holdout else [],
             classes=classes,
+            unseen=unseen,
             bin_width=self.bin_spin.value,
             normalization=self.norm_combo.currentData,
             pca_variance=self.variance_spin.value,
-            shots=self.shots_spin.value or None,
+            shots=self.shots_spin.value if self.shots_check.checked else None,
             balance=self.balance_check.checked,
+            repeats=self.repeats_spin.value if sampled else 1,
             seed=self.seed_spin.value,
         )
 
@@ -396,10 +501,11 @@ class ModelingSetupPage(Page):
             self.images.item(r, USE).setCheckState(qt.Qt.Checked if use else qt.Qt.Unchecked)
             test = e.id in spec.test_images
             self.images.item(r, TEST).setCheckState(qt.Qt.Checked if test else qt.Qt.Unchecked)
-        for i in range(self.classes.count):
-            item = self.classes.item(i)
-            on = int(item.data(qt.Qt.UserRole)) in spec.classes
-            item.setCheckState(qt.Qt.Checked if on else qt.Qt.Unchecked)
+        for r in range(self.classes.rowCount):
+            cid = int(self.classes.item(r, 2).data(qt.Qt.UserRole))
+            use, train = cid in spec.classes, cid not in spec.unseen
+            for col, on in ((USE, use), (TRAIN, train)):
+                self.classes.item(r, col).setCheckState(qt.Qt.Checked if on else qt.Qt.Unchecked)
         self.validation.set_value(spec.validation)
         self._on_validation(spec.validation)
         self.k_spin.value = spec.k
@@ -410,9 +516,13 @@ class ModelingSetupPage(Page):
         self.bin_spin.value = spec.bin_width
         self.norm_combo.setCurrentIndex(self.norm_combo.findData(spec.normalization))
         self.variance_spin.value = spec.pca_variance
-        self.shots_spin.value = spec.shots or 0
+        self.shots_check.checked = spec.shots is not None
+        if spec.shots is not None:
+            self.shots_spin.value = spec.shots
         self.balance_check.checked = spec.balance
+        self.repeats_spin.value = spec.repeats
         self.seed_spin.value = spec.seed
+        self._on_sampling()
 
     # -- running -----------------------------------------------------------------------------
     def _set_running(self, on: bool) -> None:
@@ -565,19 +675,30 @@ class Dashboard(qt.QWidget):
         self.warnings.styleSheet = f"color: {WARNING};"
         self.body.addWidget(self.warnings)
 
-        cards = _Cards()
-        self.cards = {}
+        self.card_grid = _Cards()
+        self.cards, self.card_frames, self.card_tips = {}, {}, {}
         for key, label, tip in (
-            ("miou", _("Mean IoU"), _("Intersection over union, averaged over classes")),
-            ("bal", _("Balanced accuracy"), _("Recall averaged over classes")),
-            ("acc", _("Pixel accuracy"), _("Fraction of pixels classified correctly")),
-            ("dice", _("Mean Dice"), _("Dice coefficient averaged over classes")),
+            ("mean_iou", _("Mean IoU"), _("Intersection over union, averaged over classes")),
+            ("balanced_accuracy", _("Balanced accuracy"), _("Recall averaged over classes")),
+            ("pixel_accuracy", _("Pixel accuracy"), _("Fraction of pixels classified correctly")),
+            ("mean_dice", _("Mean Dice"), _("Dice coefficient averaged over classes")),
             ("kappa", _("Cohen's κ"), _("Agreement beyond chance")),
+            (
+                "auroc",
+                _("Untrained AUROC"),
+                _(
+                    "How well the model's doubt tells the pixels of the classes left out of "
+                    "training from the others: 1 is perfect, 0.5 is chance"
+                ),
+            ),
         ):
             frame, value = card(label, "—", tip)
-            cards.add(frame)
-            self.cards[key] = value
-        self.body.addWidget(cards)
+            value.textFormat = qt.Qt.RichText
+            self.card_grid.add(frame)
+            self.cards[key], self.card_frames[key], self.card_tips[key] = value, frame, tip
+        self.body.addWidget(self.card_grid)
+        self.spread_note = muted("")
+        self.body.addWidget(self.spread_note)
 
         self.body.addWidget(section(_("Classes")))
         self.class_table = _table(
@@ -626,7 +747,8 @@ class Dashboard(qt.QWidget):
 
         self.body.addWidget(section(_("Folds")))
         self.fold_table = _table(
-            [_("Fold"), _("Tested on"), _("Training pixels"), _("Components"), "IoU"], 1
+            [_("Fold"), _("Tested on"), _("Training pixels"), _("Components"), "IoU", "AUROC"],
+            1,
         )
         self.body.addWidget(self.fold_table)
         self.body.addStretch(1)
@@ -657,7 +779,10 @@ class Dashboard(qt.QWidget):
         row = 0
         for i, run in enumerate(self.runs):
             created = datetime.datetime.fromtimestamp(run.created).strftime("%b %d, %H:%M")
-            text = f"{run.title}\n{created} · mIoU {_pct(run.report.mean_iou)}"
+            stats = run.spread()
+            text = (
+                f"{run.title}\n{created} · mIoU {_pm(stats.mean['mean_iou'], stats.sd['mean_iou'])}"
+            )
             item = qt.QListWidgetItem(text)
             item.setToolTip(run.notes or run.title)
             self.list.addItem(item)
@@ -690,7 +815,7 @@ class Dashboard(qt.QWidget):
         self.title.text = run.title
         created = datetime.datetime.fromtimestamp(run.created).strftime("%Y-%m-%d %H:%M")
         validation = (
-            _("{k}-fold subject-disjoint CV").format(k=len(run.folds))
+            _("{k}-fold subject-disjoint CV").format(k=len({f.index for f in run.folds}))
             if spec.validation == "kfold"
             else _("hold-out")
         )
@@ -717,33 +842,86 @@ class Dashboard(qt.QWidget):
             parts.append(_("{n} pixels per class").format(n=spec.shots))
         if spec.balance:
             parts.append(_("balanced"))
+        if spec.repeats > 1:
+            parts.append(_("{n} draws").format(n=spec.repeats))
+        if spec.unseen:
+            left_out = ", ".join(names.get(c, (str(c), ""))[0] for c in spec.unseen)
+            parts.append(_("{classes} not trained").format(classes=left_out))
         self.subtitle.text = " · ".join(parts) + f"   —   {created}"
         self.notes.text = f"<i>{html.escape(run.notes)}</i>" if run.notes else ""
         self.notes.visible = bool(run.notes)
         self.warnings.text = "<br>".join("⚠ " + html.escape(w) for w in run.warnings)
         self.warnings.visible = bool(run.warnings)
-        self.cards["miou"].text = _pct(rep.mean_iou)
-        self.cards["bal"].text = _pct(rep.balanced_accuracy)
-        self.cards["acc"].text = _pct(rep.pixel_accuracy)
-        self.cards["dice"].text = _pct(rep.mean_dice)
-        self.cards["kappa"].text = _num(rep.kappa)
+        # one model per fold and draw: their mean ± deviation, or the pooled
+        # figures of a single model
+        trained = run.trained(rep)
+        stats = run.spread()
+        several = stats.n > 1
+        for key, value in self.cards.items():
+            if key == "auroc":
+                continue
+            percent = key != "kappa"
+            pooled = getattr(trained, key)
+            if several:
+                value.text = _pm_html(stats.mean[key], stats.sd[key], percent)
+                fmt = _pct(pooled) if percent else _num(pooled)
+                pooled_tip = _("Pooled over every test pixel: {v}").format(v=fmt)
+                self.card_frames[key].toolTip = f"{self.card_tips[key]}\n{pooled_tip}"
+            else:
+                value.text = _pct(pooled) if percent else _num(pooled)
+                self.card_frames[key].toolTip = self.card_tips[key]
+        auroc, auroc_sd = run.auroc()
+        self.cards["auroc"].text = _pm_html(auroc, auroc_sd, percent=False)
+        self.card_grid.set_shown(self.card_frames["auroc"], bool(spec.unseen))
+        folds = len({f.index for f in run.folds})
+        if several:
+            models = (
+                _("{k} folds × {n} draws").format(k=folds, n=spec.repeats)
+                if spec.repeats > 1
+                else _("{k} folds").format(k=folds)
+            )
+            note = _("Mean ± standard deviation over {models}.").format(models=models)
+        else:
+            note = ""
+        if spec.unseen:
+            note += " " + _(
+                "Accuracy figures are over the trained classes; the AUROC tells "
+                "the untrained classes from them."
+            )
+        self.spread_note.text = note.strip()
+        self.spread_note.visible = bool(note.strip())
 
-        cm = np.asarray(rep.confusion, dtype=np.float64)
         t = self.class_table
         t.setRowCount(0)
+        precision, recall = trained.precision, trained.recall
         for i, cid in enumerate(rep.classes):
             name, color = names.get(cid, (str(cid), "#808080"))
             t.insertRow(i)
-            item = qt.QTableWidgetItem(swatch(color), name)
-            t.setItem(i, 0, item)
-            t.setItem(i, 1, qt.QTableWidgetItem(f"{int(rep.support[i]):,}"))
-            col_sum, row_sum = cm[:, i].sum(), cm[i, :].sum()
-            precision = cm[i, i] / col_sum if col_sum else float("nan")
-            recall = cm[i, i] / row_sum if row_sum else float("nan")
-            t.setCellWidget(i, 2, _Bar(rep.iou[i], color))
-            t.setCellWidget(i, 3, _Bar(rep.dice[i], color))
-            t.setItem(i, 4, qt.QTableWidgetItem(_pct(precision)))
-            t.setItem(i, 5, qt.QTableWidgetItem(_pct(recall)))
+            if cid in spec.unseen:
+                item = qt.QTableWidgetItem(
+                    swatch(color), _("{name} (not trained)").format(name=name)
+                )
+                item.setToolTip(_("Left out of training: the model never predicts it"))
+                t.setItem(i, 0, item)
+                t.setItem(i, 1, qt.QTableWidgetItem(f"{int(rep.support[i]) // spec.repeats:,}"))
+                for col in range(2, 6):
+                    t.setItem(i, col, qt.QTableWidgetItem("—"))
+                t.setRowHeight(i, 26)
+                continue
+            j = trained.classes.index(cid)
+            t.setItem(i, 0, qt.QTableWidgetItem(swatch(color), name))
+            t.setItem(i, 1, qt.QTableWidgetItem(f"{int(rep.support[i]) // spec.repeats:,}"))
+            if several:
+                m, sd = stats.class_mean, stats.class_sd
+                t.setCellWidget(i, 2, _Bar(m["iou"][j], color, sd["iou"][j]))
+                t.setCellWidget(i, 3, _Bar(m["dice"][j], color, sd["dice"][j]))
+                t.setItem(i, 4, qt.QTableWidgetItem(_pm(m["precision"][j], sd["precision"][j])))
+                t.setItem(i, 5, qt.QTableWidgetItem(_pm(m["recall"][j], sd["recall"][j])))
+            else:
+                t.setCellWidget(i, 2, _Bar(trained.iou[j], color))
+                t.setCellWidget(i, 3, _Bar(trained.dice[j], color))
+                t.setItem(i, 4, qt.QTableWidgetItem(_pct(precision[j])))
+                t.setItem(i, 5, qt.QTableWidgetItem(_pct(recall[j])))
             t.setRowHeight(i, 26)
         _fit_height(t)
         self._fill_confusion()
@@ -758,23 +936,41 @@ class Dashboard(qt.QWidget):
             name.setData(qt.Qt.UserRole, image_id)
             t.setItem(i, 0, name)
             t.setItem(i, 1, qt.QTableWidgetItem(str(fold_of.get(image_id, ""))))
+            r = run.trained(r)
             t.setCellWidget(i, 2, _Bar(r.mean_iou))
             t.setItem(i, 3, qt.QTableWidgetItem(_pct(r.pixel_accuracy)))
             t.setRowHeight(i, 26)
         t.blockSignals(False)
         _fit_height(t)
 
+        # a row per fold, over its draws
+        from ImzDeskLib.metrics import mean_sd
+
         t = self.fold_table
         t.setRowCount(0)
-        for i, f in enumerate(run.folds):
+        t.setColumnHidden(5, not spec.unseen)
+        by_fold: dict[int, list] = {}
+        for f in run.folds:
+            by_fold.setdefault(f.index, []).append(f)
+        for i, (index, draws) in enumerate(sorted(by_fold.items())):
+            f = draws[0]
             t.insertRow(i)
-            t.setItem(i, 0, qt.QTableWidgetItem(str(f.index + 1)))
+            t.setItem(i, 0, qt.QTableWidgetItem(str(index + 1)))
             tested = qt.QTableWidgetItem(", ".join(f.test))
             tested.setToolTip("\n".join(f.test))
             t.setItem(i, 1, tested)
-            t.setItem(i, 2, qt.QTableWidgetItem(f"{f.n_train:,}"))
-            t.setItem(i, 3, qt.QTableWidgetItem(str(f.n_components)))
-            t.setCellWidget(i, 4, _Bar(f.report.mean_iou))
+
+            def span(values) -> str:
+                lo, hi = min(values), max(values)
+                return f"{lo:,}" if lo == hi else f"{lo:,}–{hi:,}"
+
+            t.setItem(i, 2, qt.QTableWidgetItem(span([d.n_train for d in draws])))
+            t.setItem(i, 3, qt.QTableWidgetItem(span([d.n_components for d in draws])))
+            m, sd = mean_sd(np.array([run.trained(d.report).mean_iou for d in draws]))
+            t.setCellWidget(i, 4, _Bar(float(m), ACCENT, float(sd)))
+            aurocs = [d.auroc for d in draws if d.auroc is not None]
+            m, sd = mean_sd(np.array(aurocs or [np.nan]))
+            t.setItem(i, 5, qt.QTableWidgetItem(_pm(float(m), float(sd), percent=False)))
             t.setRowHeight(i, 26)
         _fit_height(t)
         # show the first image straight away
@@ -791,24 +987,35 @@ class Dashboard(qt.QWidget):
             return
         rep = run.report
         names = self._names()
-        cm = np.asarray(rep.confusion, dtype=np.float64)
+        # rows: every class; columns: those the model can predict
+        cols = [i for i, c in enumerate(rep.classes) if c not in run.spec.unseen]
+        # every test pixel is predicted once per draw: counts are per draw
+        cm = np.asarray(rep.confusion, dtype=np.float64)[:, cols] / run.spec.repeats
+        self.cm_note.text = _("Rows: labeled class; columns: predicted class.") + (
+            " " + _("Pixels are averaged over the draws.") if run.spec.repeats > 1 else ""
+        )
         k = len(rep.classes)
         t = self.confusion
         t.clear()
         t.setRowCount(k)
-        t.setColumnCount(k)
+        t.setColumnCount(len(cols))
         labels = [names.get(c, (str(c), ""))[0] for c in rep.classes]
-        t.setHorizontalHeaderLabels(labels)
-        t.setVerticalHeaderLabels(labels)
+        t.setHorizontalHeaderLabels([labels[j] for j in cols])
+        t.setVerticalHeaderLabels(
+            [
+                _("{name} (not trained)").format(name=n) if c in run.spec.unseen else n
+                for n, c in zip(labels, rep.classes, strict=True)
+            ]
+        )
         rows = self.cm_mode.value == "rows"
         sums = cm.sum(axis=1, keepdims=True)
         frac = np.divide(cm, sums, out=np.zeros_like(cm), where=sums > 0)
         accent = qt.QColor(ACCENT)
         dark_text = qt.QColor("#ffffff")
         for i in range(k):
-            for j in range(k):
-                v = frac[i, j]
-                item = qt.QTableWidgetItem(f"{100 * v:.1f}%" if rows else f"{int(cm[i, j]):,}")
+            for jj, j in enumerate(cols):
+                v = frac[i, jj]
+                item = qt.QTableWidgetItem(f"{100 * v:.1f}%" if rows else f"{round(cm[i, jj]):,}")
                 item.setTextAlignment(qt.Qt.AlignCenter)
                 c = qt.QColor(accent)
                 c.setAlphaF(0.08 + 0.85 * v)
@@ -820,10 +1027,10 @@ class Dashboard(qt.QWidget):
                 item.setFont(f)
                 item.setToolTip(
                     _("{n:,} pixels labeled {truth} predicted as {pred}").format(
-                        n=int(cm[i, j]), truth=labels[i], pred=labels[j]
+                        n=round(cm[i, jj]), truth=labels[i], pred=labels[j]
                     )
                 )
-                t.setItem(i, j, item)
+                t.setItem(i, jj, item)
         t.horizontalHeader().setSectionResizeMode(qt.QHeaderView.Stretch)
         t.verticalHeader().setSectionResizeMode(qt.QHeaderView.Fixed)
         t.verticalHeader().setDefaultSectionSize(34)

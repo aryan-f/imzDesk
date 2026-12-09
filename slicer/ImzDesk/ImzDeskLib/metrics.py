@@ -100,6 +100,25 @@ class SegmentationReport:
         """Inverse of :meth:`to_dict`."""
         return cls.from_confusion(np.asarray(data["confusion"]), list(data["classes"]))
 
+    @property
+    def precision(self) -> np.ndarray:
+        """Per class; ``nan`` if the class is never predicted."""
+        tp, predicted = np.diag(self.confusion), self.confusion.sum(axis=0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where(predicted > 0, tp / predicted, np.nan)
+
+    @property
+    def recall(self) -> np.ndarray:
+        """Per class; ``nan`` if the class has no true pixels."""
+        tp = np.diag(self.confusion)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where(self.support > 0, tp / self.support, np.nan)
+
+    def restricted(self, classes: list[int]) -> SegmentationReport:
+        """The report over ``classes`` only: other classes' rows and columns are dropped."""
+        pos = [self.classes.index(c) for c in classes]
+        return SegmentationReport.from_confusion(self.confusion[np.ix_(pos, pos)], classes)
+
     def __add__(self, other: SegmentationReport) -> SegmentationReport:
         if self.classes != other.classes:
             raise ValueError("cannot pool reports over different classes")
@@ -123,3 +142,81 @@ def segmentation_report(
     keep = (ti >= 0) & (pi >= 0)
     cm = np.bincount(ti[keep] * k + pi[keep], minlength=k * k).reshape(k, k)
     return SegmentationReport.from_confusion(cm, classes)
+
+
+SCALARS = ("mean_iou", "balanced_accuracy", "pixel_accuracy", "mean_dice", "kappa")
+"""Summary metrics of a :class:`SegmentationReport`."""
+PER_CLASS = ("iou", "dice", "precision", "recall")
+"""Per-class metrics of a :class:`SegmentationReport`."""
+
+
+@dataclass(frozen=True)
+class Spread:
+    """Mean and sample standard deviation of metrics over several evaluations.
+
+    Undefined values (``nan``) are left out; a deviation needs two values.
+
+    Attributes
+    ----------
+    n : int
+        Evaluations.
+    mean, sd : dict of str to float
+        Of every name in :data:`SCALARS`.
+    class_mean, class_sd : dict of str to ndarray
+        Of every name in :data:`PER_CLASS`, per class.
+    """
+
+    n: int
+    mean: dict[str, float]
+    sd: dict[str, float]
+    class_mean: dict[str, np.ndarray]
+    class_sd: dict[str, np.ndarray]
+
+
+def mean_sd(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Mean and sample deviation along axis 0, ignoring ``nan``."""
+    values = np.asarray(values, np.float64)
+    n = np.isfinite(values).sum(axis=0)
+    total = np.where(np.isfinite(values), values, 0).sum(axis=0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = np.where(n > 0, total / n, np.nan)
+        dev = np.where(np.isfinite(values), values - mean, 0)
+        sd = np.where(n > 1, np.sqrt((dev**2).sum(axis=0) / (n - 1)), np.nan)
+    return mean, sd
+
+
+def spread(reports: list[SegmentationReport]) -> Spread:
+    """Mean ± standard deviation of the metrics of ``reports`` (e.g. of folds).
+
+    Raises
+    ------
+    ValueError
+        If ``reports`` is empty or covers different classes.
+    """
+    if not reports:
+        raise ValueError("no reports")
+    if any(r.classes != reports[0].classes for r in reports):
+        raise ValueError("reports cover different classes")
+    mean, sd = {}, {}
+    for name in SCALARS:
+        m, s = mean_sd(np.array([getattr(r, name) for r in reports]))
+        mean[name], sd[name] = float(m), float(s)
+    class_mean, class_sd = {}, {}
+    for name in PER_CLASS:
+        class_mean[name], class_sd[name] = mean_sd(np.stack([getattr(r, name) for r in reports]))
+    return Spread(len(reports), mean, sd, class_mean, class_sd)
+
+
+def unseen_auroc(unseen: np.typing.ArrayLike, score: np.typing.ArrayLike) -> float:
+    """How well ``score`` tells pixels of untrained classes from the others.
+
+    Area under the ROC curve of ``score`` (higher: more likely untrained)
+    against the ``unseen`` flags: 1 separates them perfectly, 0.5 is chance.
+    ``nan`` without pixels of both kinds.
+    """
+    from sklearn.metrics import roc_auc_score
+
+    unseen = np.asarray(unseen, bool).ravel()
+    if unseen.all() or not unseen.any():
+        return float("nan")
+    return float(roc_auc_score(unseen, np.asarray(score, np.float64).ravel()))

@@ -41,6 +41,14 @@ def test_spec_validation():
         ExperimentSpec(images=["a"], classes=[1, 2], validation="holdout", test_images=["b"])
     with pytest.raises(ValidationError):
         ExperimentSpec(images=["a"], classes=[1, 2], validation="holdout", test_images=["a"])
+    with pytest.raises(ValidationError, match="among the classes"):
+        ExperimentSpec(images=["a"], classes=[1, 2], unseen=[3])
+    with pytest.raises(ValidationError, match="at least two"):
+        ExperimentSpec(images=["a"], classes=[1, 2, 3], unseen=[3, 2])
+    with pytest.raises(ValidationError, match="few-shot or balanced"):
+        ExperimentSpec(images=["a"], classes=[1, 2], repeats=3)
+    spec = ExperimentSpec(images=["a"], classes=[1, 2, 3], unseen=[2], shots=5, repeats=3)
+    assert spec.trained_classes == [1, 3]
 
 
 def test_sampling():
@@ -132,6 +140,89 @@ def test_experiment_errors(workspace, tmp_path):
         Image(paths[i][0]).save_labels(one)
     with pytest.raises(ValueError, match="fewer than two classes"):
         Experiment(spec, paths, root).run()
+
+
+def test_repeated_draws(workspace):
+    root, paths = workspace
+    spec = ExperimentSpec(images=list(paths), classes=[1, 2], k=3, shots=4, repeats=4)
+    seen = []
+    result = Experiment(spec, paths, runs_dir(root)).run(lambda f, m: seen.append(m))
+    assert any("Fold 3/3, draw 4/4" in m for m in seen)
+    assert len(result.folds) == 12 and all(f.n_train == 8 for f in result.folds)
+    assert sorted((f.index, f.repeat) for f in result.folds) == [
+        (i, r) for i in range(3) for r in range(4)
+    ]
+    # the pooled report counts every test pixel once per draw
+    total = sum(f.report.confusion.sum() for f in result.folds)
+    assert result.report.confusion.sum() == total
+    assert sum(r.confusion.sum() for r in result.per_image.values()) == total
+    s = result.spread()
+    assert s.n == 12 and 0 <= s.sd["mean_iou"] < 1 and np.isfinite(s.mean["kappa"])
+    assert np.isnan(result.auroc()[0])  # no untrained classes
+    # the first draw's predictions are stored
+    assert result.has_prediction("s0/img0.imzML")
+    loaded = list_runs(runs_dir(root))[0]
+    assert [(f.index, f.repeat, f.auroc) for f in loaded.folds] == [
+        (f.index, f.repeat, None) for f in result.folds
+    ]
+    # the first draw is that of a run without repeats
+    one = spec.model_copy(update={"repeats": 1})
+    single = Experiment(one, paths, runs_dir(root)).run(save=False)
+    first = [f for f in result.folds if f.repeat == 0]
+    assert [f.report.confusion.tolist() for f in single.folds] == [
+        f.report.confusion.tolist() for f in first
+    ]
+
+
+def test_untrained_classes_are_evaluated(workspace):
+    root, paths = workspace
+    for path, _ in paths.values():  # the unlabeled middle columns become class 3
+        img = Image(path)
+        labels = img.labels.copy()
+        labels[:, 3:7] = 3
+        img.save_labels(labels)
+    for method in ("pca-lda", "probe"):
+        spec = ExperimentSpec(images=list(paths), classes=[1, 2, 3], unseen=[3], method=method)
+        exp = Experiment(spec, paths, runs_dir(root), encoder=lambda: None)
+        if method == "probe":  # stand-in embeddings: the binned spectra
+            exp._embeddings = exp._binned
+        result = exp.run()
+        cm = result.report.confusion
+        assert cm[2].sum() == 4 * 8 * 4 and cm[:, 2].sum() == 0  # class 3 never predicted
+        trained = result.trained(result.report)
+        assert trained.classes == [1, 2] and trained.pixel_accuracy > 0.9
+        assert result.spread().class_mean["iou"].size == 2
+        for f in result.folds:
+            assert 0 <= f.auroc <= 1
+        mean, sd = result.auroc()
+        assert 0 <= mean <= 1 and np.isfinite(sd)
+        loaded = ExperimentResult.load(result.directory)
+        assert [f.auroc for f in loaded.folds] == pytest.approx([f.auroc for f in result.folds])
+
+
+def test_doubt_is_the_log_odds_of_the_other_classes():
+    from ImzDeskLib.modeling import make_linear_probe
+
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(60, 4))
+    for k in (2, 3):
+        y = rng.integers(1, k + 1, 60)
+        X[:, 0] += y
+        for method, model in (("pca-lda", make_pca_lda("none")), ("probe", make_linear_probe())):
+            spec = ExperimentSpec(images=["a"], classes=list(range(1, k + 1)), method=method)
+            model.fit(np.abs(X), y)
+            proba = model.predict_proba(np.abs(X)).max(axis=1)
+            doubt = Experiment(spec, {"a": (None, None)}, "")._doubt(model, np.abs(X), step=7)
+            np.testing.assert_allclose(doubt, np.log((1 - proba) / proba), atol=1e-6)
+
+
+def test_runs_with_an_undefined_auroc_load(workspace):
+    root, paths = workspace
+    spec = ExperimentSpec(images=list(paths), classes=[1, 2, 3], unseen=[3])
+    result = Experiment(spec, paths, runs_dir(root)).run()  # no pixels of class 3
+    assert all(np.isnan(f.auroc) for f in result.folds)
+    loaded = ExperimentResult.load(result.directory)
+    assert all(np.isnan(f.auroc) for f in loaded.folds) and np.isnan(loaded.auroc()[0])
 
 
 def test_list_runs_skips_broken(tmp_path):
