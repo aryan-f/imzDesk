@@ -234,7 +234,9 @@ def test_doubt_is_the_log_odds_of_the_other_classes():
             model.fit(np.abs(X), y)
             proba = model.predict_proba(np.abs(X)).max(axis=1)
             doubt = Experiment(spec, {"a": (None, None)}, "")._doubt(model, np.abs(X), step=7)
-            np.testing.assert_allclose(doubt, np.log((1 - proba) / proba), atol=1e-6)
+            # PCA-LDA runs in float32, so the two routes differ by float32 rounding,
+            # which varies with the platform's BLAS
+            np.testing.assert_allclose(doubt, np.log((1 - proba) / proba), rtol=1e-5, atol=1e-5)
 
 
 def test_runs_with_an_undefined_auroc_load(workspace):
