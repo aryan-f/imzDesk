@@ -9,6 +9,7 @@ export default defineConfig({
   themeConfig: {
     logo: "/logo.png",
     nav: [
+      { text: "Installation", link: "/workbench/installation" },
       { text: "Tutorials", link: "/tutorials/" },
       { text: "Workbench", link: "/workbench/" },
       { text: "API Reference", link: "/api/" },
@@ -44,6 +45,7 @@ export default defineConfig({
           text: "Workbench",
           items: [
             { text: "Overview", link: "/workbench/" },
+            { text: "Installation", link: "/workbench/installation" },
             { text: "Optical images", link: "/workbench/registration" },
             { text: "Annotation", link: "/workbench/annotation" },
             { text: "Modeling", link: "/workbench/modeling" },

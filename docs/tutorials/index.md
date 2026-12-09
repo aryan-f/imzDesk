@@ -9,6 +9,8 @@ interest, then move on to classifier evaluation and analysis in Python.
 
 You don't need to follow every tutorial. The first seven use the 3D Slicer
 workbench; the last two use the standalone `imzdesk` Python library.
+If you have not installed the extension yet, start with the
+[installation guide](/workbench/installation).
 
 ## In the workbench
 

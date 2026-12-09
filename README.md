@@ -55,7 +55,9 @@ Extensions Index, install it from a checkout:
    libraries the first time a model is used.
 3. [Open a workspace](https://aryan-f.github.io/imzDesk/workbench/#workspace-and-images): any folder containing imzML images, however deeply nested.
 
-See the [workbench guide](https://aryan-f.github.io/imzDesk/workbench/) for
+See the [installation guide](https://aryan-f.github.io/imzDesk/workbench/installation)
+for detailed setup instructions and the
+[workbench guide](https://aryan-f.github.io/imzDesk/workbench/) for
 the views, annotation tools, registration and modeling.
 
 ## The Python package

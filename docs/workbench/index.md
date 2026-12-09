@@ -32,7 +32,8 @@ copied or changed, and the Slicer scene is only a view of those files.
 Requires Slicer 5.12 or newer. On first use the module offers to install what it needs
 into Slicer's Python: the `imzdesk` package and scikit-learn. UMAP embeddings
 need `umap-learn`, which is offered for installation the first time you pick
-UMAP. See [the tutorials](/tutorials/) for a walkthrough once imzDesk is available.
+UMAP. See [Installation](./installation) to add imzDesk to Slicer while the
+Extension Index submission is pending, then follow [the tutorials](/tutorials/).
 
 ## Workspace and images
 

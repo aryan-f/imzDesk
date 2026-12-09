@@ -3,6 +3,8 @@
 imzDesk works directly with data on disk. A workspace is simply a folder
 containing your images, not a project file or a database. In this tutorial,
 we'll open the example data and get acquainted with the workbench.
+If you are new to imzDesk, follow the [installation guide](/workbench/installation)
+before starting.
 
 ## The example dataset
 
