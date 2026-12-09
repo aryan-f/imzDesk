@@ -28,8 +28,8 @@ sample = "sample-4a053c679e2c"
 path = root / sample / f"{sample}.imzML"
 
 img = imzdesk.Image(path)
-print(img.shape)       # (height, width)
-print(img.mpp)         # (y_mpp, x_mpp) in microns
+print(img.shape)  # (height, width)
+print(img.mpp)  # (y_mpp, x_mpp) in microns
 print(img.n_spectra)
 print(img.spectrum_type, img.mode)
 ```
@@ -134,9 +134,9 @@ workbench has a crop.
 pixels, targets = img.labeled_pixels()
 X = pixels.binned(width=1.0)
 
-print(X.shape)         # (number of selected pixels, number of bins)
-print(targets.shape)   # one class ID per feature vector
-print(pixels.coords)   # positions of the same feature vectors
+print(X.shape)  # (number of selected pixels, number of bins)
+print(targets.shape)  # one class ID per feature vector
+print(pixels.coords)  # positions of the same feature vectors
 ```
 
 `labeled_pixels()` selects pixels with both a spectrum and a class within

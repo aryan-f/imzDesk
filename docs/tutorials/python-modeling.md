@@ -142,9 +142,7 @@ for fold, (train, test) in enumerate(cv.split(X, y, groups), start=1):
     pred = model.predict(X[test])
     predictions[test] = pred
 
-    iou = jaccard_score(
-        y[test], pred, labels=class_ids, average="macro", zero_division=0
-    )
+    iou = jaccard_score(y[test], pred, labels=class_ids, average="macro", zero_division=0)
     ious.append(iou)
     print(f"Fold {fold}: mean IoU = {iou:.1%}")
 
@@ -207,7 +205,10 @@ with imzdesk.Image(root / image_id) as img:
     ]:
         ax.imshow(
             np.ma.masked_equal(values, imzdesk.UNLABELED),
-            cmap=palette, vmin=0, vmax=2, interpolation="nearest"
+            cmap=palette,
+            vmin=0,
+            vmax=2,
+            interpolation="nearest",
         )
         ax.set_title(title)
         ax.axis("off")
