@@ -1,7 +1,7 @@
 # The imzDesk workbench
 
 The workbench is a [3D Slicer](https://www.slicer.org/) extension with a single
-module, *imzDesk* (category *Mass Spectrometry*). While the module is open it
+module, *imzDesk* (category *Spectral Imaging*). While the module is open it
 replaces Slicer's interface with its own:
 
 ![The imzDesk workbench](/screenshots/images.png)

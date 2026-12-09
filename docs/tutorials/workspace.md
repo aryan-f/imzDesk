@@ -48,7 +48,7 @@ annotations, registration and other saved data.
 
 ## Open a workspace
 
-1. Open 3D Slicer and select **imzDesk** from the *Mass Spectrometry* module
+1. Open 3D Slicer and select **imzDesk** from the *Spectral Imaging* module
    category.
 2. Click the folder icon in the image browser (or press **Ctrl+O**).
 3. Select the parent folder `MTBLS12868`.

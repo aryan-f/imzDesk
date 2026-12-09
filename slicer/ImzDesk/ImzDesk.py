@@ -98,7 +98,7 @@ class ImzDesk(ScriptedLoadableModule):
     def __init__(self, parent):
         ScriptedLoadableModule.__init__(self, parent)
         self.parent.title = _("imzDesk")
-        self.parent.categories = [_("Mass Spectrometry")]
+        self.parent.categories = [_("Spectral Imaging")]
         self.parent.dependencies = ["Segmentations", "SegmentEditor", "Markups", "Plots"]
         self.parent.contributors = ["Aryan Farahmand (Med-i Lab, Queen's University)"]
         self.parent.helpText = _(

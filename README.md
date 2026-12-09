@@ -47,7 +47,7 @@ Extensions Index, install it from a checkout:
 1. In Slicer, open *Edit → Application Settings → Modules*, add
    `slicer/ImzDesk` from this repository to *Additional module paths*, and
    restart Slicer.
-2. Pick *imzDesk* in the module list (category *Mass Spectrometry*). On first
+2. Pick *imzDesk* in the module list (category *Spectral Imaging*). On first
    use it offers to install the `imzdesk` package and scikit-learn into
    Slicer's Python (`umap-learn` when UMAP is first used).
    Foundation models also need the **PyTorch** extension from the Extensions
